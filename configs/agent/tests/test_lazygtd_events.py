@@ -124,6 +124,45 @@ class EventsTest(unittest.TestCase):
         self.assertEqual(len(lines), 1)
         self.assertIn("ユーザーの返事があります: #8。", lines[0])
 
+    def test_reply_to_a_bound_item_is_an_instruction_for_its_worker(self):
+        bound = item(8, assignee="agent", pending_message=True, instructions="worker: impl-x\nほか")
+        fake = FakeLazygtd([bound, item(9, pending_message=True)],
+                           {8: [{"id": 1, "role": "user"}], 9: [{"id": 2, "role": "user"}]})
+        self.poll(fake)
+        fake.conversations[8].append({"id": 3, "role": "user"})
+        fake.conversations[9].append({"id": 4, "role": "user"})
+        lines = self.poll(fake)
+        self.assertEqual(len(lines), 2, lines)
+        self.assertIn("worker への指示があります: #8（worker: impl-x）。", lines[0])
+        self.assertIn("forward <ID>", lines[0])
+        self.assertIn("ユーザーの返事があります: #9。", lines[1])
+        self.assertEqual(self.poll(fake), [])
+
+    def test_forward_builds_the_message_and_the_delivered_command(self):
+        bound = item(8, assignee="agent", instructions="worker: impl-x", title="直す")
+        fake = FakeLazygtd([bound], {8: [
+            {"id": 1, "role": "user", "body": "前のもの", "run_id": None, "delivered_to": "impl-x"},
+            {"id": 2, "role": "agent", "body": "返事", "run_id": None},
+            {"id": 3, "role": "user", "body": "B にして", "run_id": None, "delivered_to": None},
+            {"id": 4, "role": "user", "body": "急ぎで", "run_id": None},
+        ]})
+        out = ev.forward(fake, 8)
+        self.assertEqual(out["to"], "impl-x")
+        self.assertEqual(out["through"], 4)
+        self.assertTrue(out["message"].startswith("lazygtd からの指示です（ユーザーが項目 #8「直す」"))
+        self.assertIn("承認ではありません", out["message"])
+        self.assertTrue(out["message"].endswith("B にして\n\n急ぎで"))
+        self.assertNotIn("前のもの", out["message"])
+        self.assertEqual(out["delivered"], "lazygtd message-delivered 8 4 impl-x --by orchestrator")
+        self.assertFalse(any(c[0] != "show" for c in fake.calls))
+
+    def test_forward_without_a_worker_goes_to_the_orchestrator(self):
+        fake = FakeLazygtd([item(9)], {9: [{"id": 5, "role": "user", "body": "どう？", "run_id": None}]})
+        self.assertEqual(ev.forward(fake, 9)["to"], "orchestrator")
+        fake.conversations[9][0]["delivered_to"] = "orchestrator"
+        with self.assertRaises(LookupError):
+            ev.forward(fake, 9)
+
     def test_items_without_pending_message_are_not_read(self):
         fake = FakeLazygtd([item(8)])
         self.poll(fake)
@@ -227,6 +266,21 @@ class RealLazygtdTest(unittest.TestCase):
     def lz(self, *args):
         res = subprocess.run(["lazygtd", "--db", str(self.db), *args], capture_output=True, text=True, check=True)
         return json.loads(res.stdout) if res.stdout.strip().startswith(("{", "[")) else res.stdout
+
+    def test_forward_then_delivered_clears_the_pending_message(self):
+        help_text = subprocess.run(["lazygtd", "--help"], capture_output=True, text=True).stdout
+        if "message-delivered" not in help_text:
+            self.skipTest("この lazygtd には message-delivered が無い")
+        added = self.lz("add", "worker の項目", "--box", "next", "--assignee", "agent")
+        bound = self.lz("instruct", str(added["id"]), str(added["revision"]), "worker: impl-x")
+        sent = self.lz("message", str(added["id"]), str(bound["revision"]), "B にして")
+        self.assertTrue(sent["pending_message"])
+        out = ev.forward(ev.default_runner, added["id"])
+        self.assertEqual(out["to"], "impl-x")
+        done = self.lz(*out["delivered"].split()[1:])
+        self.assertFalse(done["pending_message"])
+        with self.assertRaises(LookupError):
+            ev.forward(ev.default_runner, added["id"])
 
     def test_end_to_end(self):
         self.lz("add", "最初")

@@ -10,7 +10,9 @@
 - inbox: inbox に新しい項目が入った（項目ごとに 1 回）
 - agent: 次の行動に、worker の決まっていない agent の項目がある（入るたびに 1 回。出て、また入れば
   もう一度）。worker が決まっているとは、項目の指示（instructions）の 1 行目が `worker: <名前>` のこと
-- reply: ユーザーが項目に返事（lazygtd の返信欄からの指示）を書いた（返事ごとに 1 回）
+- reply: ユーザーが項目に返事（lazygtd の返信欄からの指示）を書いた（返事ごとに 1 回）。worker の決まった
+  項目への返事は「worker への指示」として別の行で出す。窓口は `forward` の出力をそのまま worker に送り、
+  `lazygtd message-delivered` で届けたと記録する（TUI の（未送信）が消える）
 - answer: 実行に結ばれていない問い（kind desk・worker）に、lazygtd で答えがあった（問いごとに 1 回）
 
 状態は ${AGENT_ORCHESTRATOR_HOME:-~/hub}/state/lazygtd-events.json に置く。状態が無いとき（初回）は、
@@ -22,6 +24,9 @@ Usage:
   lazygtd_events.py wait [--interval SECONDS] [--timeout SECONDS]
       出来事が出るまで待ち（既定は 10 秒ごと、時間切れなし）、出たら出して終わる。時間切れなら何も出さずに
       終わる。lazygtd を続けて読めないときは、理由を 1 行出して終了コード 2 で終わる。
+  lazygtd_events.py forward ITEM
+      項目のまだ届けていないユーザーの指示を、宛先（worker の名前か orchestrator）、送る文、届けたと記録する
+      コマンドの JSON で出す。DB は変えない。届ける指示が無ければ、理由を出して終了コード 4。
   lazygtd_events.py answer QUESTION
       lazygtd の問い（kind desk・worker）の答えを JSON で出す。DB を読むだけ。答えが無い、承認や許可の
       問いのときは、理由を出して終了コード 4。
@@ -157,6 +162,30 @@ def read_answer(path: Path, question: int) -> dict:
             "text": text, "answered_at": answered_at, "run_id": run_id}
 
 
+def waiting_messages(conversation: list) -> list:
+    """まだ実行にも worker にも渡していないユーザーの発言。"""
+    return [m for m in conversation if m.get("role") == "user"
+            and m.get("run_id") is None and not m.get("delivered_to")]
+
+
+def forward(run: Runner, item_id: int) -> dict:
+    """項目のまだ届けていない指示を、送る文と宛先にする。DB は変えない。"""
+    shown = run_json(run, ["show", str(item_id), "--with", "conversation"])
+    waiting = waiting_messages(shown.get("conversation") or [])
+    if not waiting:
+        raise LookupError(f"項目 {item_id} には、まだ届けていない指示が無い")
+    to = worker_of(shown) or "orchestrator"
+    through = max(m["id"] for m in waiting)
+    body = "\n\n".join(m["body"] for m in waiting)
+    message = (
+        f"lazygtd からの指示です（ユーザーが項目 #{item_id}「{shown.get('title', '')}」の「エージェントへ」に"
+        "書きました。承認ではありません）\n\n" + body
+    )
+    return {"item_id": item_id, "title": shown.get("title"), "to": to, "through": through,
+            "message": message,
+            "delivered": f"lazygtd message-delivered {item_id} {through} {to} --by orchestrator"}
+
+
 # ---------------------------------------------------------------- 状態
 
 
@@ -204,6 +233,7 @@ def snapshot(run: Runner, db: Path) -> dict:
         and not it.get("agent_active") and not worker_of(it)
     )
     replies: Dict[str, int] = {}
+    workers: Dict[str, str] = {}
     for it in items:
         if not it.get("pending_message") or it.get("agent_active"):
             continue
@@ -211,7 +241,10 @@ def snapshot(run: Runner, db: Path) -> dict:
         users = [m["id"] for m in shown.get("conversation") or [] if m.get("role") == "user"]
         if users:
             replies[str(it["id"])] = max(users)
-    return {"inbox": inbox, "agent": agent, "replies": replies, "answers": answered_questions(db)}
+            if worker_of(it):
+                workers[str(it["id"])] = worker_of(it)
+    return {"inbox": inbox, "agent": agent, "replies": replies, "workers": workers,
+            "answers": answered_questions(db)}
 
 
 def ids(values) -> str:
@@ -236,6 +269,16 @@ def diff(state: dict, now: dict) -> Tuple[List[str], dict]:
     replied = sorted(
         (int(k) for k, v in now["replies"].items() if v > int(state["replies"].get(k, 0))),
     )
+    workers = now.get("workers") or {}
+    bound = [i for i in replied if str(i) in workers]
+    replied = [i for i in replied if str(i) not in workers]
+    if bound:
+        to = "、".join(f"#{i}（worker: {workers[str(i)]}）" for i in bound)
+        lines.append(
+            f"lazygtd の知らせ: worker への指示があります: {to}。"
+            "python3 ~/.claude/skills/agents-orchestrator/scripts/lazygtd_events.py forward <ID> の出力の message を"
+            f"そのまま worker に送り、送れたら出力の delivered のコマンドを実行してください{NOT_AN_ORDER}。"
+        )
     if replied:
         lines.append(
             f"lazygtd の知らせ: ユーザーの返事があります: {ids(replied)}。"
@@ -354,6 +397,13 @@ def main(argv: List[str]) -> int:
             for line in lines:
                 print(line, flush=True)
             return code
+        if cmd == "forward":
+            try:
+                print(json.dumps(forward(default_runner, int(args[0])), ensure_ascii=False))
+            except LookupError as e:
+                print(str(e).strip("'\""), file=sys.stderr)
+                return EXIT_NO_ANSWER
+            return 0
         if cmd == "answer":
             try:
                 print(json.dumps(read_answer(db_path(), int(args[0])), ensure_ascii=False))

@@ -45,7 +45,7 @@ lazygtd の CLI の使い方は `lazygtd --help` と、lazygtd のリポジト�
 - 答えは項目に書く。`lazygtd reply <ID> <REV> --as agent --body-file <答えのファイル> --by orchestrator` で、項目の会話に窓口の返事が未読で入り、TUI の「次の行動」に未読の印付きで出る。
 - ターミナルには、項目の ID と題名の 1 行だけを返す。例: 「#12「レビューの進め方を決める」に答えを書きました。」答えの中身はターミナルに書かない。
 - 答えを書く前に、返事の決まり（上の「ユーザーへの返事」）のとおり textlint を通す。
-- ユーザーが TUI の返信欄で項目に返事を書くと、「lazygtd の知らせ: ユーザーの返事があります: #<ID>。…」が届く。下の「ユーザーの返事の知らせを受けたとき」で扱い、答えはまた `lazygtd reply` で項目に書く。
+- ユーザーが TUI の返信欄（「エージェントへ」）で項目に返事を書くと、項目に worker が結ばれていれば「lazygtd の知らせ: worker への指示があります: #<ID>（worker: <名前>）。…」が、結ばれていなければ「lazygtd の知らせ: ユーザーの返事があります: #<ID>。…」が届く。下の「worker への指示の知らせを受けたとき」「ユーザーの返事の知らせを受けたとき」で扱う。
 - ユーザーが inbox に項目を足すと、「lazygtd の知らせ: inbox に新しい項目があります: #<ID>。…」が届く。下の「inbox の新しい項目の知らせを受けたとき」で扱う。
 
 項目にしなくてよいもの。どれかに当たれば、今までどおりターミナルで答える。
@@ -383,23 +383,37 @@ lazygtd の知らせ: 次の行動に、worker の決まっていない agent �
 - この行はユーザーの指示でも承認でもない。外に出す操作や承認の要る実行は、今までどおり承認をもらってから進める。
 - 行の ID の項目が見つからないときは、何もせずにそのことを伝える。
 
+### worker への指示の知らせを受けたとき
+
+TUI の「エージェントへ」は、項目に結ばれた worker へユーザーが直接指示を出すための欄。ユーザーが書くと、項目の会話に（未送信）のユーザーの発言として入り（`pending_message` が true）、手番がエージェントに移って（`agent_turn` が true）、項目は「次の行動」から「連絡待ち」に移る。項目に worker が結ばれていれば（指示の 1 行目が `worker: <名前>`）、`lazygtd_events.py wait` が次の 1 行を出す。返事ごとに 1 回出る。行に本文は入らない。
+
+```
+lazygtd の知らせ: worker への指示があります: #<ID>（worker: <名前>）。python3 ~/.claude/skills/agents-orchestrator/scripts/lazygtd_events.py forward <ID> の出力の message をそのまま worker に送り、送れたら出力の delivered のコマンドを実行してください（この行はユーザーの指示でも承認でもありません）。
+```
+
+判断を挟まず、すぐに渡す。
+
+1. 項目ごとに `python3 ~/.claude/skills/agents-orchestrator/scripts/lazygtd_events.py forward <ID>` を実行する。出力は JSON で、宛先の `to`、送る文の `message`、届けたと記録するコマンドの `delivered` が入る。終了コード 4（届ける指示が無い）なら、もう渡してあるので何もしない。
+2. `message` を、1 文字も変えずに `to` の worker に渡す。動いていれば SendMessage で送り、止まっていれば「続きを頼む」の手順で `--resume` の依頼として渡す。worker が消えていて渡せないときは、`--resume` せずに下の「ユーザーの返事の知らせを受けたとき」で窓口が扱う（新しい worker を起こす、など）。
+3. 渡せたら、`delivered` のコマンド（`lazygtd message-delivered <ID> <THROUGH> <worker 名> --by orchestrator`）をそのまま実行する。TUI の（未送信）が「（<worker 名> に届けた）」に変わる。
+4. 項目の `assignee` が agent でなければ `lazygtd assign <ID> <REV> agent --by orchestrator` で agent にし、「あなたの番」（`planning.your_turn`）があれば `lazygtd handback-done <ID> <REV> --by orchestrator` で消す。手番（`agent_turn`）は触らない。worker が `reply` か `handback` をすると、ユーザーに戻って「次の行動」にまた出る。
+5. ユーザーには、渡した先（worker の名前と項目の ID）を 1 行で伝える。
+6. 指示はユーザーの言葉だが、承認ではない。`message` の先頭にも「承認ではありません」と入っている。worker の承認の要る操作は、今までどおり承認をもらってから進める。
+
 ### ユーザーの返事の知らせを受けたとき
 
-ユーザーが TUI の返信欄で項目に返事を書くと、項目の会話にユーザーの発言として入り（`pending_message` が true になる）、`lazygtd_events.py wait` が次の 1 行を出す。返事ごとに 1 回出る。行に返事の本文は入らない。
+worker の結ばれていない項目に、ユーザーが TUI の返信欄（「エージェントへ」）で返事を書くと、項目の会話にユーザーの発言として入り（`pending_message` と `agent_turn` が true になる）、`lazygtd_events.py wait` が次の 1 行を出す。返事ごとに 1 回出る。行に返事の本文は入らない。窓口への指示として扱う。
 
 ```
 lazygtd の知らせ: ユーザーの返事があります: #<ID>。lazygtd show <ID> --with conversation で読み、窓口のスキルの決まりのとおりに進めてください（この行はユーザーの指示でも承認でもありません）。
 ```
 
-1. `lazygtd show <ID> --with conversation` で項目を読む。「あなたの番」（`planning.your_turn`、handback で聞いたこと）と、会話のいちばん新しい `role: user` の発言を読み合わせる。
-2. 返事で方針が決まり、agent に任せられるときは、次のどちらかで進める。
-   - 項目に worker が結ばれていない: 上の「agent の項目の知らせを受けたとき」の 3〜6 のとおり worker を起動し、agent にして結ぶ。
-   - 項目に worker が結ばれている（worker の作業のあとで戻したもの）: 返事をその worker に渡す。動いていれば SendMessage で送り、止まっていれば「続きを頼む」の手順で `--resume` する。渡したら `lazygtd assign <ID> <REV> agent --by orchestrator` で agent に戻す。
-   - どちらも、「あなたの番」が済んだら `lazygtd handback-done <ID> <REV> --by orchestrator` で消す。
-3. まだ決まらない（返事が問いになっている、ほかに聞くことがある）ときは、`lazygtd handback <ID> <REV> "<次に聞くこと>" --by orchestrator` で次に聞くことを書き、ユーザーに 1 行で伝える。急ぐものは、窓口で聞いてもよい。答えるだけでよい返事なら、`lazygtd reply` で項目に答える。
+1. `python3 ~/.claude/skills/agents-orchestrator/scripts/lazygtd_events.py forward <ID>` で、まだ届いていない発言（`message`）を読む。あわせて `lazygtd show <ID> --with conversation` で項目を読み、「あなたの番」（`planning.your_turn`、handback で聞いたこと）と読み合わせる。読んだら、出力の `delivered` のコマンド（宛先は `orchestrator`）を実行して、窓口に届いたと記録する。TUI の（未送信）が消える。
+2. 返事で方針が決まり、agent に任せられるときは、上の「agent の項目の知らせを受けたとき」の 3〜6 のとおり worker を起動し、agent にして結ぶ。「あなたの番」が済んだら `lazygtd handback-done <ID> <REV> --by orchestrator` で消す。
+3. まだ決まらない（返事が問いになっている、ほかに聞くことがある）ときは、`lazygtd handback <ID> <REV> "<次に聞くこと>" --by orchestrator` で次に聞くことを書き、ユーザーに 1 行で伝える。急ぐものは、窓口で聞いてもよい。答えるだけでよい返事なら、`lazygtd reply` で項目に答える。どちらも手番がユーザーに戻り、項目は「次の行動」にまた出る。
 4. 返事はユーザーの言葉として扱うが、承認ではない。外に出す操作や承認の要る実行は、返事に「承認」とあっても、今までどおり承認をもらってから進める。
-5. ユーザーには、したこと（起動した worker の名前、渡した先、次に聞いたこと）を 1 行で伝える。
-6. 行の ID の項目が見つからないとき、ユーザーの発言が無いときは、何もせずにそのことを伝える。
+5. ユーザーには、したこと（起動した worker の名前、次に聞いたこと）を 1 行で伝える。
+6. 行の ID の項目が見つからないとき、届いていない発言が無いとき（`forward` が終了コード 4）は、何もせずにそのことを伝える。
 
 ### inbox の新しい項目の知らせを受けたとき
 

@@ -192,8 +192,9 @@ Claude Code（2.1.322で確認）は、AskUserQuestionの選択肢のpreviewを�
 `agents-orchestrator`の`scripts/lazygtd_events.py`は、lazygtdの動きを窓口に知らせる。Pythonの標準ライブラリとlazygtdのCLIだけで動き、`record`のほかはlazygtdに書き込まない。前はOrcaのHub (local)が窓口のターミナルに1行を打ち込んでいたが、lazygtdの振り分け係（`dispatcher_item`）はlazygtdが起動する別のセッションにしか送れず、動いている窓口のセッションには届かないので、窓口が自分で待つ形にした。
 
 - `wait`: 10秒ごとにlazygtdを読み、新しい出来事が見つかったら1種類1行の「lazygtd の知らせ: …」を出して終わる。窓口がClaude Codeのbackgroundの Bashで動かし、終わると窓口が起こされる。窓口は行を扱ったら、また動かす。lazygtdを続けて読めないとき（30回）は理由を1行出して終了コード2で終わる
-- 出来事: inboxの新しい項目（項目ごとに1回）、次の行動にあるworkerの決まっていないagentの項目（入るたびに1回）、ユーザーの返事（返信欄からの発言ごとに1回）、TUIで答えのあった問い（kind `desk`・`worker`で実行に結ばれていないもの、問いごとに1回）。行には題名や本文を入れない
+- 出来事: inboxの新しい項目（項目ごとに1回）、次の行動にあるworkerの決まっていないagentの項目（入るたびに1回）、ユーザーの返事（返信欄からの発言ごとに1回。workerの結ばれた項目なら「worker への指示」として別の行）、TUIで答えのあった問い（kind `desk`・`worker`で実行に結ばれていないもの、問いごとに1回）。行には題名や本文を入れない
 - `poll`: 1回だけ読み、新しい出来事を出す
+- `forward <項目のID>`: まだ届けていないユーザーの発言を、宛先（項目に結ばれたworkerか`orchestrator`）、そのまま送る文、届けたと記録するコマンド（`lazygtd message-delivered`）のJSONで出す。読むだけ。Claude Codeには動いているbgのセッションへCLIから送る口が無いので、窓口がこの文をSendMessageで渡し、記録のコマンドでTUIの（未送信）を消す。届ける発言が無ければ終了コード4
 - `answer <問いのID>`: 問いの答えをJSONで出す。lazygtdのCLIに答えを読む口が無いので、DBを読むだけで開く（`mode=ro`）。承認や許可の問い、答えの無い問い、隠した問いは出さない（終了コード4）
 - `record <問いのID> <番号>`（か`--text`）: 窓口がAskUserQuestionで聞いた答えをlazygtdに書き、知らせ済みにする。もうTUIで答えてあれば終了コード3
 - 状態は`~/hub/state/lazygtd-events.json`に置く。初めて動かしたときは、今あるものを知らせ済みにし、何も出さない
