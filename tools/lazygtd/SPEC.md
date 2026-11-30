@@ -1,6 +1,7 @@
 # lazygtd の仕様
 
 > 旧 Hub 版の参照資料。現在の dotfiles は実装を含まず、通常のセットアップで別リポジトリの配布バイナリを導入する。
+> ここに出てくる `gtd.py` の書き込み、`asks.py`、Orca の Hub (local) は、2026-11-30 に仕事の項目を lazygtd に移したときに消した（`gtd.py` は読むだけの口が残る）。今の決まりは `configs/agent/skills/agents-orchestrator/SKILL.md` にある。
 
 lazygtd に求められていることを、これまでの話し合いから集めた。いま作れているかどうかは [当時の HANDOFF.md](https://github.com/Lettuce222/dotfiles/blob/322bea95fea96e491cc1c742e32a92c231c5b61f/tools/lazygtd/HANDOFF.md) の「いまできていること」「いまできていないこと」にある。ここには、目指す形を書く。
 

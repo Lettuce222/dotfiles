@@ -47,7 +47,7 @@ dotfiles/
 │   ├── karabiner/        キー配置（macOS）
 │   ├── wezterm/          ターミナル（macOS・Windows）
 │   ├── windows/          Kanata と AutoHotkey（Windows）
-│   └── orca/             Orca の自前 plugin（全部のセッションと、タスクの進み具合のパネル）
+│   └── orca/             Orca の自前 plugin（タスクの進み具合のパネル）
 ├── tools/lazygtd/        lazygtd の旧仕様書（実装なし）
 ├── docs/                 決まりの文書（このページ、agent-assets.md、configuration.md）
 ├── tests/                install.sh と tmux のリンクのテスト
@@ -60,7 +60,7 @@ dotfiles/
 | --- | --- | --- |
 | 基本 | `mise`、`fish`、`git`、`gh` | ツールを入れ、シェルとGitの動きを決める |
 | 画面 | `ghostty`、`tmux`、`nvim`、`lazygit`、`hammerspoon`、`karabiner` | ターミナル、エディタ、ウィンドウ、キー |
-| AIエージェント | `agent`、`claude`、`textlint`、`orca` | Claude CodeとCodexの指示、案件の一覧、Claudeの文面確認・worker、デスク |
+| AIエージェント | `agent`、`claude`、`textlint`、`orca` | Claude CodeとCodexの指示、窓口とworker（仕事の項目はlazygtd）、Claudeの文面確認、進み具合のパネル |
 
 最近の変更の大半はAIエージェントの層に入っている（2026年10月20日以降のコミットで変わったファイルの数は、`configs/agent`と`configs/tmux`がそれぞれ100前後、`docs/agent-assets.md`が47、ほかは1桁から十数）。`configs/tmux`の多くは、のちに消した前の窓口（hub）の分。
 
@@ -139,10 +139,10 @@ Claude CodeとCodexに読ませる指示・skill、Claude専用hook。配線と�
 
 | skill | いつ使うか | 付属のスクリプト |
 | --- | --- | --- |
-| `configs/agent/skills/agents-orchestrator/` | 窓口が起動時に読む。依頼を自分で作業せずゴール単位でworkerに任せる、急ぎでない知らせを案件にためて聞かれたときにまとめて渡す、承認の要る操作、案件の一覧の書き方、用が済んだworkerを聞かずに`claude rm`で片付けて続きは新しいworkerに案件の資料から始めさせること | `scripts/cases.py`: 解けたWaitingの片付け（`sweep`）、1項目の解決（`resolve`）、資料に1行足す（`log`）、全案件のJSON（`json`、Hub (local)が読む）。`scripts/gtd.py`: hub v2の項目（`~/hub/gtd/items/<id>.md`、1項目1ファイルのfrontmatter付きMarkdown）の読み書き。`add`・`move`・`done`・`set`（読んだときのhash付き）・`assign`・`handback`・`note`・`step`（プロジェクトのステップと、済んだら次のplannedをnextにする繰り上げ）・`json`（デスクが読む）・`cases`と`from-case`・`case-project`（旧案件の1行を項目にし、元の行に「〔移した→id〕」を足す）・`sweep`・`lint`（本文の正規形）・`record`（記録係。人の変更は10分静かになってからまとめてコミットし、エージェントの書き込みは書く前に人の変更をまとめてからすぐコミットする） |
+| `configs/agent/skills/agents-orchestrator/` | 窓口が起動時に読む。依頼を自分で作業せずゴール単位でworkerに任せる、仕事の項目をlazygtdのCLIで持つ（話題は項目で答える、ユーザーの番・待ち・資料の書き方、workerと項目の結び）、急ぎでない知らせを項目への返事にためて聞かれたときにまとめて渡す、承認の要る操作、用が済んだworkerを聞かずに`claude rm`で片付けて続きは新しいworkerに項目の資料から始めさせること | `scripts/lazygtd_events.py`: lazygtdの動き（inboxの新しい項目、ユーザーの返事、workerの決まっていないagentの項目、TUIでの問いの答え）を窓口に知らせる。窓口がbackgroundのBashで`wait`を動かし、出来事が出たら1種類1行で出して終わる。`answer`は問いの答えをDBから読むだけで出し、`record`は窓口で聞いた答えをlazygtdに書く。`scripts/gtd.py`: lazygtdに移す前のhub v2の項目（`~/hub/gtd/items/<id>.md`）を読むだけの口（`json`・`show`） |
 | `configs/agent/skills/agents-worker/` | 窓口が起こしたworkerが読む。ゴールを通しで進め、取り消せる判断は推奨で決めて「決めたこと」にまとめること、報告の形（完了・要判断・送信の確認待ち・ブロック）、AskUserQuestionを使わないこと、署名つきのコミットの決まり（署名を外さず、止まったら報告する）、すぐ片付けられても続けられるよう報告と成果物を`~/hub/workers/<worker名>/report.md`に残すこと | なし |
 | `configs/agent/skills/agents-thread/` | `agents-worker`の古い名前。名前を変える前に起動したworkerや古い依頼の`/agents-thread`のために互換の別名として残し、読み込むと`agents-worker`に従わせる。動いているworkerが片付いたら消す | なし |
-| `configs/agent/skills/agents-watch/` | 見張りのworkerが30分ごとに読む。GitHubのレビュー依頼・自分のPRの動き、Slackのメンションを、急ぎかどうかを付けて窓口へ知らせる | `scripts/watch.py`: `gh api graphql`で読むだけ。知らせ済みの記録 |
+| `configs/agent/skills/agents-watch/` | 見張りのworkerが30分ごとに読む。GitHubのレビュー依頼・自分のPRの動き、Slackのメンションを、急ぎかどうかを付けて窓口へ知らせる。lazygtdの連絡待ちのPRが閉じていたら、項目を次の行動に戻す | `scripts/watch.py`: `gh api graphql`で読むだけ。知らせ済みの記録。`waiting`はlazygtdの連絡待ちの`watch`のPRを読み、すべて閉じたものを`lazygtd watch-resolve`で戻す |
 | `configs/agent/skills/commit-push/` | 未コミットの変更を意図ごとにコミットしてpushする | なし |
 | `configs/agent/skills/gh-fix-ci/` | GitHub ActionsのPR checkの失敗を調べて直す | なし |
 | `configs/agent/skills/grill-me/` | 計画や設計を質問で掘り下げる | なし |
@@ -159,14 +159,12 @@ Claude CodeとCodexに読ませる指示・skill、Claude専用hook。配線と�
 | `configs/agent/hooks/clear-tmux-window-title.sh` | セッションの終了 | 同じウィンドウにほかのClaudeがいなければ印を消す |
 | `configs/agent/hooks/clear-green-tmux-window-title.sh` | tmuxでウィンドウを移ったとき（`tmux.conf`のhook） | 🟢だけを消す |
 | `configs/agent/hooks/textlint-markdown.sh` | `.md`を書いた直後 | textlintにかけ、指摘があれば書き直させる |
-| `configs/agent/hooks/gtd-lint.py` | hub v2の項目（`~/hub/gtd/items/<id>.md`）を書く前と書いた直後 | 書く前に、まだコミットしていない人の変更をuserのコミットにまとめる。書いたあとは`gtd.py`のlintでfrontmatterの必須項目・値・壊れた参照と本文の正規形（Rich Markdownの形）を確かめ、`agent:<worker名>`のコミットにする。違えば指摘を返して書き直させる。末尾の改行とfrontmatterのあとの空行は問わない |
 | `configs/agent/hooks/textlint-mcp.sh` | MCPのtoolを呼ぶ前 | 送る本文の日本語をtextlintにかけ、指摘があれば止める |
 | `configs/agent/hooks/external-post-guard.py` | MCPのtoolと、ghの書き込みの前 | リンクになっていないチケットID・PR番号、曜日のない日付を止める。通れば、承認の記録があれば通し、無ければ送り先と本文を見せて確認を出す |
 | `configs/agent/hooks/approvals.py` | 窓口がユーザーの承認の直後に呼ぶ | 承認した操作を1回だけ通す記録を`~/hub/state/approvals/`に書く（30分で切れる）。workerに向けた記録は`--worker <worker名>`で書く（古い`--thread`も受け付ける） |
-| `configs/agent/hooks/approval-gate.py` | 確認ダイアログの直前、とtoolの実行前 | workerではダイアログの代わりに断り、窓口で聞く流れに乗せる。`--panel`を付けると、窓口のダイアログを先にHub (local)のカードにして答えを待つ（時間切れならダイアログ）。承認の記録と一致すれば通す。窓口以外が承認の記録や依頼の答えを書くのを止め、パネルの答えはどのセッションにも書かせない |
+| `configs/agent/hooks/approval-gate.py` | 確認ダイアログの直前、とtoolの実行前 | workerではダイアログの代わりに断り、窓口で聞く流れに乗せる。承認の記録と一致すれば通す。窓口以外が承認の記録を書くのと、lazygtdの問いに答える（`lazygtd questions ID CHOICE`・`question-reply`・`question-reason`・`lazygtd_events.py record`）のを止める |
 | `configs/agent/hooks/tmux-socket-guard.py` | Bashの実行前 | いつも使っているtmuxサーバーを止めるコマンドを止める |
-| `configs/agent/hooks/agent-ui-guard.py` | Bashの実行前 | 人が押すボタンやほかのセッションへの入力に届くコマンド（読むだけでないOrcaのCLI、osascriptのUI操作、cliclick、いつものtmuxサーバーへのsend-keys）を確認に回す。承認の記録があれば通す。`--panel`を付けると、窓口では確認に回す前にHub (local)のカードで答えを待つ |
-| `configs/agent/hooks/asks.py` | workerが止まるときに呼ぶ | workerの問い（`decide`）と次の作業の候補（`next`）を`~/hub/state/asks/`に依頼のファイルとして書く。OrcaのHub (local)がカードにし、先に答えた1つだけが通る（`answer`・`claim`）。panel-modeの窓口は自分の問いも`question`で書き、パネルの答えを`verify`で読む（パネルとして答えられるのはOrcaのplugin hostから動いたときだけ）。窓口の確認ダイアログを待つ依頼（`permission`）は`approval-gate.py`が書き、パネルだけが答える |
+| `configs/agent/hooks/agent-ui-guard.py` | Bashの実行前 | 人が押すボタンやほかのセッションへの入力に届くコマンド（読むだけでないOrcaのCLI、osascriptのUI操作、cliclick、いつものtmuxサーバーへのsend-keys）を確認に回す。承認の記録があれば通す |
 | `configs/agent/hooks/ask-preview-guard.py` | AskUserQuestionの前 | 全部は表示されないpreview（2000文字超え、端末に収まらない行数）と、上の返事を参照する問いを止める。`--check <file>`で下書きを確かめ、`--pages <file>`で本文をpreviewのページに分ける |
 
 #### テスト（`configs/agent/tests/`）
@@ -178,17 +176,15 @@ Claude CodeとCodexに読ませる指示・skill、Claude専用hook。配線と�
 | `configs/agent/tests/test_approvals.py` | `approvals.py`と`approval-gate.py` |
 | `configs/agent/tests/test_external_post_guard.py` | `external-post-guard.py` |
 | `configs/agent/tests/test_tmux_socket_guard.py` | `tmux-socket-guard.py` |
-| `configs/agent/tests/test_agent_ui_guard.py` | `agent-ui-guard.py`（`--panel`で先にパネルで待つことも）と、`approval-gate.py`がその呼び出しの記録を使わないこと |
+| `configs/agent/tests/test_agent_ui_guard.py` | `agent-ui-guard.py`と、`approval-gate.py`がその呼び出しの記録を使わないこと |
 | `configs/agent/tests/test_ask_preview_guard.py` | `ask-preview-guard.py` |
-| `configs/agent/tests/test_cases.py` | `cases.py` |
-| `configs/agent/tests/test_gtd.py` | `gtd.py`（形・操作・ステップの繰り上げ・旧案件からの移し替え・記録係・窓口とのやり取り（reply・say・read）） |
-| `configs/agent/tests/test_gtd_lint.py` | 本文の正規形の規則と、`gtd-lint.py`のhook |
-| `configs/agent/tests/test_asks.py` | `asks.py` |
-| `configs/agent/tests/test_agents_watch.py` | `watch.py` |
+| `configs/agent/tests/test_gtd.py` | `gtd.py`（読むだけの`json`・`show`と、書き込みのコマンドが無いこと） |
+| `configs/agent/tests/test_lazygtd_events.py` | `lazygtd_events.py`（作りもののlazygtdとDBで知らせの判定。lazygtdがPATHにあれば、一時のDBで本物のCLIも通す） |
+| `configs/agent/tests/test_agents_watch.py` | `watch.py`（lazygtdの連絡待ちの扱いも） |
 | `configs/agent/tests/test_md_to_gdocs.py` | `md_to_gdocs.py` |
-| `configs/agent/tests/test_orchestrator.py` | `orchestrator`が開くCLIと引数・ディレクトリ、workerがAskUserQuestionを使わないこと、workerのコミットの決まり、`agents-thread`が`agents-worker`に回すこと |
+| `configs/agent/tests/test_orchestrator.py` | `orchestrator`が開くCLIと引数・ディレクトリ、workerがAskUserQuestionを使わないこと、workerのコミットの決まり、`agents-thread`が`agents-worker`に回すこと、スキルが消した仕組み（`gtd.py`の書き込み・`cases.py`・`asks.py`・デスク）に戻らずlazygtdを使うこと |
 
-`~/hub/`（窓口の作業場所、リポジトリに紐づかないworkerの作業場所`~/hub/workers/`、案件の中身、承認の記録、見張りの状態）はdotfilesの外にあり、追跡しない。前の窓口（hub、hub-dash）は消してあり、中身はtag `hub-v1-20261104`で見られる。
+`~/hub/`（窓口の作業場所、リポジトリに紐づかないworkerの作業場所`~/hub/workers/`、承認の記録、見張りと知らせの状態、lazygtdに移す前の案件と項目の保存）と、lazygtdのDB（仕事の項目）はdotfilesの外にあり、追跡しない。前の窓口（hub、hub-dash）は消してあり、中身はtag `hub-v1-20261104`で見られる。
 
 ### `configs/claude/`
 
@@ -361,11 +357,10 @@ Windowsネイティブで使うキーとウィンドウの設定。`install.sh`�
 
 ### `configs/orca/`
 
-Orca（エージェントを並べて動かすアプリ）の自前plugin。`~/.config/orca`へsymlinkするが、Orcaはこのフォルダを読まない。Milestone (local)は`orca plugin dev load ~/.config/orca/plugins/milestone`で開発フォルダーとして読み込む。Hub (local)はフォルダーからインストールする（開発フォルダーにすると`orca plugin dev request`でパネルの受け口を外から呼べるため）。どちらもカタログを使わないので自動更新は無い。
+Orca（エージェントを並べて動かすアプリ）の自前plugin。`~/.config/orca`へsymlinkするが、Orcaはこのフォルダを読まない。Milestone (local)は`orca plugin dev load ~/.config/orca/plugins/milestone`で開発フォルダーとして読み込む。カタログを使わないので自動更新は無い。前にあったHub (local)（hub v2のデスクと窓口への知らせ）は、仕事の項目をlazygtdに移したので消した（2026年11月30日）。
 
 | ファイル | 役割 |
 | --- | --- |
-| `configs/orca/plugins/hub/` | Hub (local)。hub v2のデスク（`desk/`の1ページ）をworkerが`127.0.0.1`の決まったポート（ふさがっていれば空いたポート）で、起動ごとのトークン付きで配り（`src/desk-server.mjs`、`src/desk.mjs`）、パネルの「デスクを開く」かステータスバーから、hubのワークスペースを前に出し、Orcaの組み込みのブラウザのタブを右のペインに開いて前に出す（開いていればそのタブを今のURLで読み込み直して前に出す。`src/desk-tab.mjs`。開けなかった理由はログとパネル・トーストに出し、URLのトークンは伏せる）。デスクは1画面で、見た目と操作はlazygitに寄せる（暗い背景・等幅・枠の箱）。左の列にリスト（あなたの番〜資料）と移し替えを枠の箱として縦に積み、操作中の箱だけを大きくしてほかは3行に縮める。h/lとTabで箱を移り、q〜iで箱へ飛び、j/kで箱の中を上下し、/で箱の中を絞り込み、?でキーの一覧を出す。最下行に今の箱のキーを出す（`desk/keys.mjs`・`desk/sections.mjs`）。右の箱に選んだ項目か移し替えを出す。窓口の問い・承認の問い・許可の確認も「あなたの番」のいちばん上に出し、パネルと同じ経路（答えのファイルと窓口への1行、30秒ごとの再送）で答える（`src/desk-asks.mjs`、`desk/asks.mjs`。⇧Q〜Rで答え、Enterで書いて答える）。待っている数はタブの題名・上部の帯・ステータスバーに出す。パネルは開かなくてよく、workerは起動の2秒後に見張りを始める。次の行動に`actor: agent`でworkerの無い項目が入ると、30秒待ってから窓口のターミナルに1行で知らせる（項目ごとに1回。知らせたidは`~/hub/state/hub-told-agent-items.json`。`src/agent-items.mjs`）。左に「窓口」の箱（o）があり、まだ読んでいない窓口の返事と、窓口の答えを待っている項目を並べる。詳細では窓口とのやり取り（`gtd.py reply`・`say`の節）を時系列の会話で出し（`desk/talk.mjs`）、開くと`gtd.py read`で既読にする。読んでいない返事は題名・青い帯・ステータスバーで知らせる。項目の詳細の下に返事の欄があり（Enterで入り、欄の中のEnterで送る）、送ると本文の「あなたの番への返事」に`gtd.py say --by user`で1行足す。窓口への知らせは、どの画面から書いても同じに出るよう、`.log/changes.jsonl`のデスクの起動後に足された行から出す（`src/change-log.mjs`）。`say`（by user）の行は返事ごとに窓口に1行で知らせ（返事の本文は入れない）、`add`（by user）でinboxに入った項目は、inboxにあるうちに窓口に1行で知らせる（項目ごとに1回。待ち時間は無し。届かなければ30秒ごとに送り直し、知らせたidは`~/hub/state/hub-told-inbox-items.json`）。手で打った`gtd.py`の書き込みも対象になる。書き込みはすべて`gtd.py --by user`、項目と成果物はOrcaのエディタ（`editor.open`）で開き、Orcaのターミナルで動くworkerはエージェントの画面を切り替える（`terminal.focus`）。記録係として1分ごとに`gtd.py record`を呼び、エディタからの保存を`.log/changes.jsonl`に残す。パネルは、窓口の許可の確認と質問のカード、デスクを開くボタンと件数を上に足し、案件の一覧だけを「案件の一覧（移し替えのあいだ）」を押したときに出す。その下は今までどおりで、開いているワークスペースのゴールとマイルストーンと、そのエージェントへのカード（次の作業・質問・許可。orca-milestoneと同じ）を出す。許可のカードはターミナルの確認のメニューに1かEscを送るだけで、外に出る呼び出しには「許可」を出さない。その下に、セッションを「あなたの番」「動いている」「待っている」に分けて出す。折りたたんだ案件の一覧は、窓口の案件（`cases.py json`）をプロジェクトとして、TODO（期日と`!`）・Waitingとともに出す。済んだworkerは出さない。workerには行の✎から指示を送れ（`claude --bg --resume`）、`asks.py`の依頼はカードになる。窓口の確認ダイアログを`approval-gate.py --panel`が待たせているあいだは、いちばん上に「許可の確認」のカードを出し、押された答え（許可・拒否・ターミナルで確かめる）を答えのファイルに書く。承認の記録は書かない。orca-milestoneのコードをもとにした。フォルダーからインストールして使う（`orca plugin install ~/.config/orca/plugins/hub`）。出典は`NOTICE.md`、テストは`node --test test/` |
 | `configs/orca/plugins/milestone/` | Milestone (local)。Orcaのターミナルで起動したClaude Codeにゴール付きのタスクを書かせ、フォーカス中のワークスペースのゴールとマイルストーンを右サイドバーに出す。見るだけで、セッションへの送信も許可の返答もしない。[andoshin11/orca-milestone](https://github.com/andoshin11/orca-milestone)（MIT）から表示の部分だけを持ってきた。出典と除いた部分は`NOTICE.md`、テストは`node --test test/` |
 
 ### `tools/`
@@ -425,6 +420,7 @@ git tag -f reviewed origin/main
 - 2026年11月4日〜11月6日: hubを消し、`claude --bg`と`claude agents`だけで組む`orchestrator`に置き換えた。案件の一覧（`cases.py`）、見張りのworker（`agents-watch`）、承認の記録（`approvals.py`、`approval-gate.py`）を足した。
 - 2026年11月9日〜11月10日: 案件の一覧にworkerの状態とTODOの急ぐ順を出し、tmuxのリンクで`.md`をleafで開くようにした。miseの設定を`config.local.toml`へ、gitのglobalのignoreを`ignore.shared`からの生成へ移した。SlackやPRのスレッドと紛らわしいので、backgroundのエージェントの呼び方を「スレッド」から「worker」に改め、skillを`agents-worker`（`agents-thread`は互換の別名）、`approvals.py`の`--thread`を`--worker`、作業場所を`~/hub/workers/`にした。
 - 2026年11月11日: workerにゴール単位で任せて数時間続けさせるようにした。workerは取り消せる判断を推奨で決めて「決めたこと」にまとめ、窓口は急ぎでない知らせを案件にためて「どうなった？」で案件ごとに渡す。見張りは知らせに急ぎかどうかを付ける。
+- 2026年11月30日: 仕事の項目をlazygtdに移し、窓口・worker・見張りはlazygtdのCLIで項目と問いを扱うようにした。窓口への知らせは`lazygtd_events.py`に替え、OrcaのHub (local)（デスク、知らせ、カード）、`cases.py`、`asks.py`、`gtd-lint.py`と`gtd.py`の書き込みを消した。
 
 ## このページを保つ
 

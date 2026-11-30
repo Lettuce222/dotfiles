@@ -96,10 +96,10 @@ worker（`claude --bg`で起動したbackgroundのセッション）の画面は
 - `approval-gate.py permission`: Claude Codeの`PermissionRequest`（全tool）で動く。このeventはダイアログを出す直前にだけ発火するので、hookの`ask`、`permissions.ask`、auto modeがブロックを重ねて確認に戻ったときなど、ダイアログの出どころによらず同じに扱える
   - そのセッション向けの承認の記録と一致すれば`allow`を返し、記録を消す
   - worker（`claude agents --json`で`kind`が`background`、名前が窓口でないもの）なら`deny`を返す。`message`に、止めた操作と、「要判断」で窓口に報告して止まり、承認が届いたら同じコマンドを変えずに実行し直すことを書く
-  - `--panel`を付けたときの窓口では、下の「窓口の確認ダイアログをパネルで答える」のとおり、先にHub (local)のパネルで聞く
-  - 窓口（`--panel`なし）や、窓口と関係ない対話のセッション、`claude agents --json`で引けないセッションでは何も返さず、今までどおりダイアログを出す
+  - 窓口や、窓口と関係ない対話のセッション、`claude agents --json`で引けないセッションでは何も返さず、今までどおりダイアログを出す
 - `approval-gate.py pre`: `PreToolUse`（`Bash`、`Write`・`Edit`などの編集、全MCP tool）で動く
   - 窓口以外のセッションが承認の記録を書く呼び出しをdenyする（上の「承認の記録」を参照）
+  - 窓口以外のセッションがlazygtdの問いに答える呼び出し（`lazygtd questions <ID> <番号>`、`question-reply`、`question-reason`、`lazygtd_events.py record`）をdenyする。答えるのは人（lazygtdのTUI）か、AskUserQuestionで聞いた窓口だけ。workerが自分の問いに答えると、ユーザーを飛ばすことになるため。問いの一覧（`lazygtd questions`）、登録（`question-import`）、答えを読む`lazygtd_events.py answer`は止めない
   - そのセッション向けの記録と一致すれば`allow`を返して記録を消す。ダイアログを経ずに断られる操作（auto modeの分類器のブロック）を、承認のあとに通すため。ghの書き込みと本文を持つMCPの呼び出しは`external-post-guard.py`が記録を使うので、ここでは触らない（2つのhookで同じ記録を取り合わないように）
   - 記録が1件も無く、記録を書く呼び出しでもなければ、`claude agents --json`を呼ばずにすぐ終わる
 - 流れ: workerが止められる → 「要判断」でコマンドの全文と目的を窓口に報告 → 窓口がAskUserQuestionで聞く → 承認されたら`approvals.py add … --worker <worker名>`で記録を書き、workerに実行し直すよう返す → workerが同じコマンドを実行し、記録と一致する1回だけ通る
@@ -108,20 +108,11 @@ worker（`claude --bg`で起動したbackgroundのセッション）の画面は
 
 `settings.json`からは`python3`で呼ぶ。テストは`python3 -m unittest configs/agent/tests/test_approvals.py`。
 
-### 窓口の確認ダイアログをパネルで答える
+### 窓口の確認ダイアログ
 
-窓口の確認ダイアログ（auto modeが決められなかったBashなど）を、OrcaのHub (local)のパネルでも答えられるようにする。hookは2つあり、どちらも`--panel`を付けたときだけ動く。
+窓口の確認ダイアログ（auto modeが決められなかったBashなど）は、窓口のターミナルで答える。前はOrcaのHub (local)のパネルにカードとして出して答えられるようにしていた（`--panel`）が、Hub (local)を消したので外した（2026年11月30日）。
 
-- `agent-ui-guard.py --panel`（`PreToolUse`）: 窓口の呼び出しを確認に回す前にパネルで待ち、許可なら`allow`、拒否なら`deny`を返す。答えが無いときだけ`ask`を返してダイアログを出す。`PreToolUse`のhookが終わるまでダイアログは出ないので、パネルで答えればターミナルには出ない。今の窓口のダイアログの多くはこのhookの`ask`から出る
-- `approval-gate.py permission --panel`（`PermissionRequest`）: ダイアログと並んで動く（2.1.329の実機で、待つあいだもダイアログが同時に出た。ダイアログを待たせる設定は無い）。先に答えたほうが使われる。上と両方を付けると、時間切れのあとに同じ呼び出しのカードがもう一度出るので、どちらか一方にする
-- 外に出る呼び出し（`external-post-guard.py`の確認）はパネルで許可できないので、パネルで待たずにすぐダイアログにする
-
-- 窓口（`claude agents --json`の名前が`orchestrator`）で、AskUserQuestionとExitPlanMode以外の呼び出しのダイアログが出るとき、hookは呼び出しの全体（`tool_name`と`tool_input`）を`~/hub/state/asks/<id>.json`に`kind: permission`の依頼として書き、答えのファイルを0.5秒おきに見て待つ。待ち時間は120秒で、環境変数`AGENT_PERMISSION_WAIT`で1〜540秒に変えられる。終わるとき（打ち切られたときも）依頼と答えのファイルを消す
-- パネルは依頼を「許可の確認」のカードにし、コマンドや書く中身を省かずに、見えない文字も見える形で出す。ボタンは「許可（今回だけ）」「拒否」「理由を書いて拒否」「ターミナルで確かめる」。外に出る呼び出しには許可を出さず、危険なコマンドの許可は2回押す。押すとパネルが`asks.py`の`answer`に`--by panel`と`--shown <sha256>`を付けて、答え（`allow`・`deny`・`terminal`）を書く。窓口のターミナルには何も打たない
-- hookは、答えが`by: panel`で、`shown_sha256`が自分が書いた依頼のバイト列のsha256と同じで、依頼のファイルも書いたときのままのときだけ答えを使う。許可は`allow`（`updatedPermissions`なし、ルールは足さない）、拒否は理由を添えた`deny`。それ以外（ターミナルで確かめる、時間切れ、答えが合わない、エラー）は何も返さず、ダイアログが出る。勝手に許可はしない
-- 偽の答えを防ぐ仕組み。`asks.py`は、`permission`の依頼には`--by panel`と`--shown`があり、Orcaのplugin hostから動いたとき（`from_panel`）だけ答えを書き、`--by orchestrator`と`claim`は断る。`approval-gate.py pre`は、窓口も含むどのセッションでも、`--by panel`の答えと答えのファイルへの書き込みをdenyする。同じユーザーのプロセスならファイルを直接書けるので、これはうっかりとClaudeからの書き込みを防ぐもので、悪意のあるプロセスは防げない
-- 窓口が依頼を待たせているあいだは、Orcaの許可のカード（ターミナルに1かEscを打つもの）を窓口のワークスペースに出さない
-- 公式のドキュメントには、hookが動いているあいだダイアログが待つのか並んで出るのかが書かれていない。並んで出るときは、先に答えたほうが使われる。どちらでも勝手に許可はしない
+lazygtdにも、外のhookが期限付きの許可の問いを書いて答えを待つ口（`lazygtd question-wait`、kind `permission`）がある。まだ使わない。lazygtdの許可の問いはCLI（`lazygtd questions <ID> <番号>`）からも答えられ、TUIで人が押したことをhookの側で確かめられないため。workerが答えると、窓口の呼び出しを通せてしまう。TUIで答えたことを確かめる口（承認の`on_approval`と同じtokenのようなもの）がlazygtdに入ったら、改めて決める。
 
 ### tmuxのサーバーを守る
 
@@ -135,7 +126,7 @@ worker（`claude --bg`で起動したbackgroundのセッション）の画面は
 
 ### エージェントに承認のボタンを押させない
 
-`agent-ui-guard.py`はClaude Codeの`PreToolUse`（`Bash`）で、人が押すボタン（窓口の問い、OrcaのHub (local)のカード）や、ほかのセッションへの入力に届くコマンドを、どのセッションでも確認に回す。エージェントが自分の操作を承認できないようにするため。
+`agent-ui-guard.py`はClaude Codeの`PreToolUse`（`Bash`）で、人が押すボタン（窓口の問いと確認ダイアログ、lazygtdのTUIの問い）や、ほかのセッションへの入力に届くコマンドを、どのセッションでも確認に回す。エージェントが自分の操作を承認できないようにするため。
 
 - OrcaのCLIは、読むだけのサブコマンド（`status`、`worktree ps/list/show/current`、`terminal list/read/show`、`agent list/show/read`、`plugin list/logs/validate/inspect/test/check/types/release-entry/shot`、`repo list/show`、`project list`、`agent-context`、`--help`）だけを通す。`orca computer`、`orca terminal send`、`orca plugin dev request`・`dev load`・`install`・`update`・`enable`・`catalog add`などは止める。`orca plugin shot`も`--act`・`--scenario`を付けたものはパネルを押すので止める。CLIはパスで呼ばれても、`sh -c`・`eval`・`$(...)`の中でも見る
 - `osascript`は、System Eventsや`click`・`keystroke`・`key code`を含むスクリプトを止める。`-e`の文と、渡されたファイルの中身を読む。読めないファイルや標準入力から読むものも止める。`cliclick`はいつも止める
@@ -169,11 +160,11 @@ Claude Code（2.1.322で確認）は、AskUserQuestionの選択肢のpreviewを�
 
 自前のコードをできるだけ持たずに、Claude Codeの`claude --bg`と`claude agents`だけで窓口を組む構成。
 
-- `orchestrator`コマンド（`configs/fish/functions/orchestrator.fish`）: 窓口（`claude -n orchestrator`）を`~/hub`（`AGENT_ORCHESTRATOR_HOME`で変更可）で、今のターミナル（Orcaのターミナルなど）に開く。tmuxと案件の一覧のペインは使わない（hub v2でデスクとOrcaの組み込みに移った）。窓口はauto modeで起動する。呼んだシェルのディレクトリと環境を変えないよう、子のfish（`--no-config`）で起動し、窓口のディレクトリに移ってから `configs/fish/agent-env.fish` を読み、mise と direnv（allow 済みの `.envrc`）の環境を取り込む。必要なら `AGENT_GH_WRAPPER_DIR` で独自の `gh` を指定できる。
-- `agents-orchestrator`（skill）: 窓口の決まり。起動時に`/agents-orchestrator`で読み込む。窓口は自分では作業せず、依頼ごとに`claude --bg -n <分類>-<対象>-<名前>`でworkerを起動する。リポジトリを変える作業は、ghqで探したリポジトリで`--worktree <worker名>`を付けて起動する（`<repo>/.claude/worktrees/<名前>`、ブランチ`worktree-<名前>`）。リポジトリに紐づかない作業は`~/hub/workers/<worker名>/`で起動する。依頼は「ゴール」「完了の条件」「やってよい範囲」で書き、1つのゴールは1人のworkerに調査から検証まで通しで任せる。起動したら`notify_when_idle`のSendMessageを送り、終わったworkerの続きは`--resume`で頼む。急ぎでないworkerの完了や見張りの知らせは案件のファイルに`未報告`で入れるだけにし、「どうなった？」と聞かれたときに案件ごとにまとめて渡す。すぐに伝えるのは、期日がその日のもの、ユーザーの判断が無いとworkerが止まったままのもの、外に出す操作の承認待ちだけ
-- `agents-worker`（skill）: workerの決まり。窓口が依頼の先頭に`/agents-worker`を付けて読み込ませる。報告は窓口宛てに3行（1行目は「完了」「要判断」「送信の確認待ち」「ブロック」、2行目は「あなたの番:」、3行目は「資料:」のリンク）、workerはAskUserQuestionを使わない。人に判断を求めるときは、問いと選択肢（推奨を先頭に、選んだら何をするか）と資料のリンクを付けた「要判断」を窓口に送って止まる。承認が要る実行をhookやauto modeに止められたときも、コマンドの全文と目的を付けた「要判断」を送り、承認が届いたら同じコマンドを実行し直す。それ以外で進めなくなったときは「ブロック」を送って止まる。取り消せる判断は推奨を選んで続け、`report.md`と完了の報告の「決めたこと」にまとめる。「要判断」で止まるのは、外に出す操作、取り消せない操作、依頼の前提が崩れたときだけ
+- `orchestrator`コマンド（`configs/fish/functions/orchestrator.fish`）: 窓口（`claude -n orchestrator`）を`~/hub`（`AGENT_ORCHESTRATOR_HOME`で変更可）で、今のターミナル（Orcaのターミナルなど）に開く。tmuxと案件の一覧のペインは使わない（仕事の項目はlazygtdのTUIで見る）。窓口はauto modeで起動する。呼んだシェルのディレクトリと環境を変えないよう、子のfish（`--no-config`）で起動し、窓口のディレクトリに移ってから `configs/fish/agent-env.fish` を読み、mise と direnv（allow 済みの `.envrc`）の環境を取り込む。必要なら `AGENT_GH_WRAPPER_DIR` で独自の `gh` を指定できる。
+- `agents-orchestrator`（skill）: 窓口の決まり。起動時に`/agents-orchestrator`で読み込む。窓口は自分では作業せず、依頼ごとに`claude --bg -n <分類>-<対象>-<名前>`でworkerを起動する。リポジトリを変える作業は、ghqで探したリポジトリで`--worktree <worker名>`を付けて起動する（`<repo>/.claude/worktrees/<名前>`、ブランチ`worktree-<名前>`）。リポジトリに紐づかない作業は`~/hub/workers/<worker名>/`で起動する。依頼は「ゴール」「完了の条件」「やってよい範囲」で書き、1つのゴールは1人のworkerに調査から検証まで通しで任せる。起動したら`notify_when_idle`のSendMessageを送り、終わったworkerの続きは`--resume`で頼む。仕事の項目はlazygtdのCLIで読み書きし（書き込みには`--by orchestrator`）、話題は項目で答える（`lazygtd reply … --as agent`）。急ぎでないworkerの完了や見張りの知らせは項目への返事（未読で残る）に書くだけにし、「どうなった？」と聞かれたときに、未読の返事のある項目ごとにまとめて渡す。すぐに伝えるのは、期日がその日のもの、ユーザーの判断が無いとworkerが止まったままのもの、外に出す操作の承認待ちだけ
+- `agents-worker`（skill）: workerの決まり。窓口が依頼の先頭に`/agents-worker`を付けて読み込ませる。報告は窓口宛てに3行（1行目は「完了」「要判断」「送信の確認待ち」「ブロック」、2行目は「あなたの番:」、3行目は「資料:」のリンク）、workerはAskUserQuestionを使わない。人に判断を求めるときは、問いと選択肢（推奨を先頭に、選んだら何をするか）と資料のリンクを付けた「要判断」を窓口に送って止まる。承認の要らない判断は、同じ問いをlazygtdの問い（`lazygtd question-import`、kind `worker`）にも出し、報告に`lazygtd の問い: #<ID>`を書く。承認が要る実行をhookやauto modeに止められたときも、コマンドの全文と目的を付けた「要判断」を送り、承認が届いたら同じコマンドを実行し直す。それ以外で進めなくなったときは「ブロック」を送って止まる。取り消せる判断は推奨を選んで続け、`report.md`と完了の報告の「決めたこと」にまとめる。「要判断」で止まるのは、外に出す操作、取り消せない操作、依頼の前提が崩れたときだけ
 - `agents-thread`（skill）: `agents-worker`の古い名前。名前を変える前に起動したworkerや古い依頼の`/agents-thread`のために残し、読み込んだら`agents-worker`を読み込ませる。動いているworkerが片付いたら消す
-- `agents-watch`（skill）: 見張りのworker`chore-hub-watch`の決まり。窓口が起動時に`claude --bg -n chore-hub-watch "/loop 30m /agents-watch"`で起こす。監視時間帯だけ、GitHubの名指しのレビュー依頼と自分のPRの動き（CI失敗、変更要求、ほかの人のコメント）、Slackのpublic・privateチャンネルの自分宛てのメンションを読み、新しい出来事だけを、1行ごとに「急ぎ」（期日がその日のもの）か「急ぎでない」を付けて窓口に送る。GitHubとSlackには書き込まない。案件の一覧の解けたWaitingは`cases.py sweep`で消す
+- `agents-watch`（skill）: 見張りのworker`chore-hub-watch`の決まり。窓口が起動時に`claude --bg -n chore-hub-watch "/loop 30m /agents-watch"`で起こす。監視時間帯だけ、GitHubの名指しのレビュー依頼と自分のPRの動き（CI失敗、変更要求、ほかの人のコメント）、Slackのpublic・privateチャンネルの自分宛てのメンションを読み、新しい出来事だけを、1行ごとに「急ぎ」（期日がその日のもの）か「急ぎでない」を付けて窓口に送る。GitHubとSlackには書き込まない。lazygtdの連絡待ちのうち、`watch`のPRがすべて閉じたものは`watch.py waiting`で次の行動に戻す（`--by chore-hub-watch`）
 
 窓口の振る舞いは`agents-orchestrator`の表にまとめている。
 
@@ -186,33 +177,36 @@ Claude Code（2.1.322で確認）は、AskUserQuestionの選択肢のpreviewを�
 - workerの要判断: 窓口がAskUserQuestionでユーザーに聞き、答えをSendMessageでworkerに返す（止まっていれば`--resume`）。窓口は自分で選ばない
 - workerの実行の承認: workerでは確認ダイアログを出さず、`approval-gate.py`が代わりに断る。workerはコマンドの全文と目的を付けた「要判断」を窓口に送り、窓口がAskUserQuestionで聞いて、承認されたらそのworker用の承認の記録を書いて返す。workerは同じコマンドを実行し直す。force push、共有のmainへのpush、ファイルの削除など、承認の表で承認が要るものもこの流れに乗せる
 - workerのブロック: 窓口は、どのworkerが何で止まったかをユーザーに伝える。止まった操作を代わりに実行しない。確認ダイアログが出たままのworker（`claude agents --json`の`waitingFor`）があれば、hookが動いていないので調べる
-- 状況の一覧: `claude agents --json`とworkerの報告を合わせて、「worker」「止まった理由」「あなたの番」「資料」の表にし、案件の一覧（右のペイン）と合わせて、次の行動を1件だけAskUserQuestionで提案する
+- 状況の一覧: `claude agents --json`とworkerの報告を合わせて、「worker」「止まった理由」「あなたの番」「資料」の表にし、lazygtdの次の行動でユーザーの番のものと合わせて、次の行動を1件だけAskUserQuestionで提案する
 
-### 案件の一覧
+### 仕事の項目（lazygtd）
 
-話題が並ぶと前に頼んだことが流れるので、workerとは別に案件（PRの束や1つの施策）ごとの「TODO」「Waiting」「Later」「資料」を残す。workerを片付けても、宿題は案件に残る。
+話題が並ぶと前に頼んだことが流れるので、workerとは別に、仕事をlazygtdの項目として持つ。workerを片付けても、宿題は項目に残る。lazygtdの使い方は、lazygtdのリポジトリの`README.md`と`docs/agent-cli.md`にある。
 
-- 置き場所: `~/hub/state/cases/<案件>.md`（`AGENT_ORCHESTRATOR_HOME`か`AGENT_CASES_DIR`で変わる）。1案件1ファイルのMarkdown。中身は社内の文脈なのでdotfilesには置かない。dotfilesにあるのは形の決まり（`agents-orchestrator`の「案件の一覧」）とスクリプトだけ
-- 書く人: 窓口が、依頼を受けたとき、ユーザーの番やWaitingが生まれたとき、workerを片付ける前に書く。見張りは解けたWaitingを消すだけ
-- Waitingの項目は` → `のあとに、待ちが解けたらやることを書ける。解けると、そこが「TODO」に移る
-- 「TODO」の項目は、先頭に期日`[11/11]`と優先の印`!`を書ける。`cases.py json`はこれでTODOを急ぐ順に並べる。見出しの次の行の`略称: <短い名前>`は、案件の短い名前（jsonの`short`）になる
-- 3つの節が空になった案件は`done/`に移す（消さない）
+- 置き場所: lazygtdの仕事のプロフィールのDB（macOSでは`~/Library/Application Support/lazygtd/work.sqlite3`。`LAZYGTD_DB`で変えたときは、CLIに`--db`で渡す）。中身は社内の文脈なのでdotfilesには置かない。dotfilesにあるのは形の決まり（`agents-orchestrator`の「項目の一覧」）とスクリプトだけ
+- 前の案件の一覧と対応する形: 案件はプロジェクト（`projects`）、TODOはユーザーの番の次の行動（`next`、`assignee me`、期日は`due`）、Waitingは連絡待ち（`waiting`、`who`・`follow_up`・`then`・`watch`）、Laterはいつかやる（`someday`）、予定は`due`を付けたいつかやる、資料は`links`と窓口の返事、未報告は窓口の返事（`reply --as agent`。ユーザーがTUIで読むまで未読）
+- 書く人: 窓口が、依頼を受けたとき、ユーザーの番や待ちが生まれたとき、workerを片付ける前に書く。見張りは解けた連絡待ちを次の行動に戻すだけ。workerは問い（`question-import`）だけを書く
+- workerと項目の結び: 窓口が項目の指示（`instruct`）の1行目を`worker: <worker名>`にする。lazygtdのlinksはhttp(s)だけで、workerの名前の欄も無いため
+- 前の仕組みの案件（`~/hub/state/cases/`）とhub v2の項目（`~/hub/gtd/`）は、lazygtdに移したあと読むだけの保存として残す。`agents-orchestrator`の`scripts/gtd.py`は、移さなかった項目を読むだけの口（`json`・`show`）。テストは`python3 -m unittest configs/agent/tests/test_gtd.py`
 
-`agents-orchestrator`の`scripts/cases.py`は、Pythonの標準ライブラリと`gh`だけで動く。案件の一覧を描く`board`は、hub v2でデスクに移ったので消した。サブコマンドは次の4つ。
+`agents-orchestrator`の`scripts/lazygtd_events.py`は、lazygtdの動きを窓口に知らせる。Pythonの標準ライブラリとlazygtdのCLIだけで動き、`record`のほかはlazygtdに書き込まない。前はOrcaのHub (local)が窓口のターミナルに1行を打ち込んでいたが、lazygtdの振り分け係（`dispatcher_item`）はlazygtdが起動する別のセッションにしか送れず、動いている窓口のセッションには届かないので、窓口が自分で待つ形にした。
 
-- `sweep`: Waitingのうち、` → `の前のPRがすべてmerge・close済みの項目を消し、` → `のあとを「TODO」に移す。したことと、残ったPR付きの項目の状態（`reviewDecision`など）をJSON Linesで出す。見張りが30分ごとに実行し、レビュー待ちが解けたかなどの判断は見張りがする
-- `resolve <案件> <行の一部>`: 1つの項目を消す。Waitingなら` → `のあとを「TODO」に移す
-- `json`: 全案件をJSONで出す。Hub (local)と`gtd.py`の移し替えが読む
-- `log <案件> <1行>`: 「資料」の節に1行足す。Hub (local)で答えたことを残す
+- `wait`: 10秒ごとにlazygtdを読み、新しい出来事が見つかったら1種類1行の「lazygtd の知らせ: …」を出して終わる。窓口がClaude Codeのbackgroundの Bashで動かし、終わると窓口が起こされる。窓口は行を扱ったら、また動かす。lazygtdを続けて読めないとき（30回）は理由を1行出して終了コード2で終わる
+- 出来事: inboxの新しい項目（項目ごとに1回）、次の行動にあるworkerの決まっていないagentの項目（入るたびに1回）、ユーザーの返事（返信欄からの発言ごとに1回）、TUIで答えのあった問い（kind `desk`・`worker`で実行に結ばれていないもの、問いごとに1回）。行には題名や本文を入れない
+- `poll`: 1回だけ読み、新しい出来事を出す
+- `answer <問いのID>`: 問いの答えをJSONで出す。lazygtdのCLIに答えを読む口が無いので、DBを読むだけで開く（`mode=ro`）。承認や許可の問い、答えの無い問い、隠した問いは出さない（終了コード4）
+- `record <問いのID> <番号>`（か`--text`）: 窓口がAskUserQuestionで聞いた答えをlazygtdに書き、知らせ済みにする。もうTUIで答えてあれば終了コード3
+- 状態は`~/hub/state/lazygtd-events.json`に置く。初めて動かしたときは、今あるものを知らせ済みにし、何も出さない
 
-テストは`python3 -m unittest configs/agent/tests/test_cases.py`で実行する。
+テストは`python3 -m unittest configs/agent/tests/test_lazygtd_events.py`で実行する。
 
-`agents-watch`の`scripts/watch.py`は、`gh api graphql`で読むだけのスクリプト。`hours`が`watch-heartbeat`に時刻を書き、窓口は`stale`で見張りの停止に気づく。状態は`~/hub/state/`（`AGENT_ORCHESTRATOR_HOME`か`AGENT_WATCH_STATE`で変わる）に置く。
+`agents-watch`の`scripts/watch.py`は、`gh api graphql`で読むスクリプト。GitHubには書き込まない。lazygtdに書くのは`waiting`だけ。`hours`が`watch-heartbeat`に時刻を書き、窓口は`stale`で見張りの停止に気づく。状態は`~/hub/state/`（`AGENT_ORCHESTRATOR_HOME`か`AGENT_WATCH_STATE`で変わる）に置く。
 
 - `seen.txt`: 知らせ済みの出来事のkey。初回は今あるものを記録し、コメント以外だけを出す
 - `events.jsonl`: 知らせた出来事を1行に1つ追記する（`source`、`kind`、`key`、`url`、`title`、`at`）。あとでGTDの受信箱などから読めるよう、形を変えずに追記だけする
 - `watch.json`: 設定（無くてよい）。`ignore_authors`（コメントを知らせないbotなど）、`work_days`、`work_start`、`work_end`
 - Slack は見張りの worker が利用できる検索ツールで読み、`watch.py seen slack` で新しいものだけに絞る。
+- `waiting`: lazygtdの連絡待ち（`list --json --box waiting --open`）のうち、`watch`がPRのURLだけのものについて、PRの状態とレビューを読む。すべてmerge・close済みなら`lazygtd watch-resolve … --by chore-hub-watch`で次の行動に戻して`resolved`を、まだ開いていれば`open`（PRごとの`state`・`reviewDecision`・`reviews`）を1行ずつ出す。レビューで待ちが解けたかの判断は見張りがする。`--dry-run`では戻さない。lazygtdを開いているあいだもPRを確かめさせるときは、TUIを`--watch-github <ghの絶対パス> --watch-private`で開いてもよい（lazygtdの`docs/pr-watch.md`）
 
 テストは`python3 -m unittest configs/agent/tests/test_agents_watch.py`で実行する。
 
@@ -220,4 +214,4 @@ Claude Code（2.1.322で確認）は、AskUserQuestionの選択肢のpreviewを�
 
 外への送信の確認（`external-post-guard.py`）とtextlintは、`settings.json`の設定なので、窓口でもworkerでもそのまま動く。承認の記録で通るのは窓口のセッションだけ。
 
-以前の窓口（tmuxのwindowでworkerを動かす`hub`、ダッシュボードの`hub-dash`、`configs/tmux/scripts/agent-hub/`、承認済みの提案を通す`outbox-guard.py`など）は消した。中身はtag `hub-v1-20261104`で見られる（`git show hub-v1-20261104:<path>`か、そのtagからブランチを作る）。
+以前の窓口（tmuxのwindowでworkerを動かす`hub`、ダッシュボードの`hub-dash`、`configs/tmux/scripts/agent-hub/`、承認済みの提案を通す`outbox-guard.py`など）は消した。hub v2のOrcaのHub (local)（デスク、窓口への知らせ、カード）、`cases.py`、`asks.py`、`gtd-lint.py`と`gtd.py`の書き込みも、仕事の項目をlazygtdに移したときに消した（2026年11月30日）。中身はtag `hub-v1-20261104`で見られる（`git show hub-v1-20261104:<path>`か、そのtagからブランチを作る）。
