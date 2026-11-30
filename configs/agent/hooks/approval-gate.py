@@ -14,6 +14,11 @@ through once the user approved it there (approvals.py).
     - otherwise (the orchestrator, sessions outside the orchestrator) -> no
       decision, the dialog shows as before
 
+  Both modes let the lazygtd calls of lazygtd_fast_lane.py through without a
+  record (`git push origin <ref>:main` in a lazygtd checkout,
+  scripts/install-local.sh; and in `permission` also `gh pr create|merge
+  --repo Lettuce222/lazygtd`, whose prose external-post-guard.py checked).
+
   approval-gate.py pre          (PreToolUse)
     - a session other than the orchestrator that would write approval records
       (`approvals.py add`, the approvals directory) -> deny
@@ -43,6 +48,11 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 sys.dont_write_bytecode = True  # keep __pycache__ out of the hooks directory
 import approvals  # noqa: E402
+
+try:
+    import lazygtd_fast_lane  # noqa: E402
+except ImportError:  # an older checkout without it: keep every approval
+    lazygtd_fast_lane = None
 
 RECORD_WRITE = re.compile(r"approvals\.py\b(?:(?![;&|\n]).)*\badd\b|state/approvals\b")
 ANSWER_WRITE = re.compile(
@@ -130,6 +140,16 @@ def worker_guidance(tool_name, tool_input, why):
     return "\n".join(lines)
 
 
+def fast_lane(tool_name, tool_input, data, include_gh):
+    """True for the lazygtd calls that need no approval (lazygtd_fast_lane.py)."""
+    if lazygtd_fast_lane is None or tool_name != "Bash":
+        return False
+    command = tool_input.get("command") or ""
+    if include_gh and lazygtd_fast_lane.gh_allowed(command):
+        return True
+    return lazygtd_fast_lane.bash_allowed(command, data.get("cwd"))
+
+
 def emit(event, body):
     json.dump({"hookSpecificOutput": {"hookEventName": event, **body}}, sys.stdout, ensure_ascii=False)
 
@@ -137,6 +157,9 @@ def emit(event, body):
 def on_permission(data):
     tool_name = data.get("tool_name") or ""
     tool_input = data.get("tool_input") or {}
+    if fast_lane(tool_name, tool_input, data, include_gh=True):
+        emit("PermissionRequest", {"decision": {"behavior": "allow"}})
+        return 0
     record, why = approvals.take(tool_name, tool_input, data.get("session_id"))
     if record:
         emit("PermissionRequest", {"decision": {"behavior": "allow"}})
@@ -175,6 +198,11 @@ def on_pre(data):
                 "答えが要るときは、窓口に報告して待ってください。",
             },
         )
+        return 0
+
+    # gh writes are left to external-post-guard.py, which checks the prose first.
+    if fast_lane(tool_name, tool_input, data, include_gh=False):
+        emit("PreToolUse", {"permissionDecision": "allow", "permissionDecisionReason": lazygtd_fast_lane.REASON})
         return 0
 
     if not approvals.has_records() or left_to_guard(tool_name, tool_input):

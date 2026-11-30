@@ -15,6 +15,9 @@ Rules (exit 2 so the agent fixes the draft):
      parentheses, e.g. `11/4(水)`.
 
 When the prose passes:
+  - if the call is `gh pr create|merge --repo Lettuce222/lazygtd`, which the
+    owner lets agents run without approval (lazygtd_fast_lane.py), return
+    "allow" without using any approval record;
   - if the orchestrator recorded a one-shot approval for exactly this call
     and for this session (approvals.py: the orchestrator itself, or the
     worker named in the record), consume it and return permissionDecision
@@ -334,6 +337,17 @@ def take_approval(data):
     return approvals.take(data.get("tool_name"), data.get("tool_input") or {}, data.get("session_id"))
 
 
+def load_fast_lane():
+    """lazygtd_fast_lane.py, or None if it is missing (an older checkout)."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    sys.dont_write_bytecode = True  # keep __pycache__ out of the hooks directory
+    try:
+        import lazygtd_fast_lane
+    except ImportError:
+        return None
+    return lazygtd_fast_lane
+
+
 def check_files(paths):
     """`--check <file>...`: report rule violations in drafts without a hook payload."""
     if not paths:
@@ -386,6 +400,11 @@ def main(argv=None):
     if found:
         print("送信をブロックしました。下書きを直してから送り直してください。\n" + "\n".join(found), file=sys.stderr)
         return 2
+
+    fast_lane = load_fast_lane()
+    if command is not None and fast_lane is not None and fast_lane.gh_allowed(command):
+        decide("allow", fast_lane.REASON)
+        return 0
 
     record, why = take_approval(data)
     if record:

@@ -108,6 +108,20 @@ worker（`claude --bg`で起動したbackgroundのセッション）の画面は
 
 `settings.json`からは`python3`で呼ぶ。テストは`python3 -m unittest configs/agent/tests/test_approvals.py`。
 
+### lazygtdの変更の流れは承認なしで通す
+
+持ち主は、lazygtd（Lettuce222/lazygtd）の体験の変更を、承認を待たずにmainへ入れて手元のlazygtdにすぐ反映させると決めた。`lazygtd_fast_lane.py`が、その流れの呼び出しだけを見分け、`external-post-guard.py`と`approval-gate.py`が承認の記録なしで`allow`を返す。流れそのものはlazygtdの`CLAUDE.md`に書いてある。
+
+- `gh pr create`・`gh pr merge`で、`--repo`（`-R`）がちょうど1つで`Lettuce222/lazygtd`のもの。`--admin`は通さない。`external-post-guard.py`は文面の決まり（リンク、曜日）を先に確かめ、違反すれば今までどおりexit 2で止める。承認の記録は使わない（消さない）
+- `git push [-u] origin <ref>:main`（`main`、`<ref>:refs/heads/main`も）で、hookに渡る`cwd`のcheckoutの`origin`がLettuce222/lazygtdのもの。force（`--force`・`-f`・`+`）や削除、ほかのremoteは通さない
+- `[sh|bash] <lazygtdのcheckout>/scripts/install-local.sh [--force]`で、そのファイルの中身がcheckoutの`origin/main`にあるものと同じもの。worktreeで書き換えたスクリプトは通さない
+- どれも、1つの素のコマンドのときだけ通す。演算子（`;`・`&&`・`|`）、リダイレクト、`$`・バッククォート、バックスラッシュ、改行、`X=y`や`env`の前置きがあれば通さず、今までどおりの扱いに戻る
+- ghの書き込みは`approval-gate.py pre`では触らず`external-post-guard.py`に任せる。`approval-gate.py permission`（ダイアログの直前）は3つとも`allow`を返す
+- `lazygtd_fast_lane.py`はhookの本体（symlinkの先）と同じディレクトリから読む。読めないとき（古いcheckout）は、どのhookも今までどおり承認を求める
+- PreToolUseの`allow`がauto modeの分類器を飛ばすかは、上と同じく決まっていない。分類器に止められたら、workerは「要判断」を報告する
+
+テストは`python3 -m unittest configs/agent/tests/test_lazygtd_fast_lane.py`。
+
 ### 窓口の確認ダイアログ
 
 窓口の確認ダイアログ（auto modeが決められなかったBashなど）は、窓口のターミナルで答える。前はOrcaのHub (local)のパネルにカードとして出して答えられるようにしていた（`--panel`）が、Hub (local)を消したので外した（2026年11月30日）。

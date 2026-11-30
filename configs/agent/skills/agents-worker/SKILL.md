@@ -91,6 +91,7 @@ worker では確認ダイアログを出さない。ダイアログが出る場�
 - 自分の作業ブランチ（PR の無いもの、自分の draft PR のもの）への push は、聞かずにしてよい。force push はしない。
 - PR の head が `worktree-<名前>` でなく直接 push できないときは、作業ブランチのコミットで PR の head を fast-forward で進めてよい。直前に `git fetch` し、`git merge-base --is-ancestor origin/<PR の head> <コミット>` が成功したときだけ `git push origin <コミット>:<PR の head>` を実行する。fast-forward にならないときは、「要判断」を報告して止まる。
 - main に直接 push する決まりのリポジトリ（dotfiles など。リポジトリの `CLAUDE.md` を見る）では、push の前に `git fetch` して `origin/main` に rebase し、`git merge-base --is-ancestor origin/main HEAD` で `origin/main` の上に乗っていることを確かめてから、`git push origin HEAD:main` で push する。
+- lazygtd（Lettuce222/lazygtd）では、リポジトリの `CLAUDE.md` の流れのとおり、テストを通したら PR を作ってマージし、`sh scripts/install-local.sh` で手元の lazygtd を入れ替えるところまで、聞かずに進める（`agents-orchestrator` の承認の表の「lazygtd の変更の流れ」）。gh には `--repo Lettuce222/lazygtd` を付け、コマンドは `&&` でつながずに 1 つずつ実行する。それでも hook や auto mode に止められたら、ほかと同じく「要判断」で窓口に承認を求める。完了の報告には、PR と `lazygtd --version` の出力を書く。
 - worktree の外（main checkout、`~/.claude`、`~/hub` の自分の作業場所の外）は変えない。main checkout の pull は窓口がする。外で要る手順（`./install.sh --links-only`、ファイルの削除、アプリの再起動など）は、完了の報告に書く。
 
 ## 外に出す文面

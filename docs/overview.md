@@ -163,6 +163,7 @@ Claude CodeとCodexに読ませる指示・skill、Claude専用hook。配線と�
 | `configs/agent/hooks/external-post-guard.py` | MCPのtoolと、ghの書き込みの前 | リンクになっていないチケットID・PR番号、曜日のない日付を止める。通れば、承認の記録があれば通し、無ければ送り先と本文を見せて確認を出す |
 | `configs/agent/hooks/approvals.py` | 窓口がユーザーの承認の直後に呼ぶ | 承認した操作を1回だけ通す記録を`~/hub/state/approvals/`に書く（30分で切れる）。workerに向けた記録は`--worker <worker名>`で書く（古い`--thread`も受け付ける） |
 | `configs/agent/hooks/approval-gate.py` | 確認ダイアログの直前、とtoolの実行前 | workerではダイアログの代わりに断り、窓口で聞く流れに乗せる。承認の記録と一致すれば通す。窓口以外が承認の記録を書くのと、lazygtdの問いに答える（`lazygtd questions ID CHOICE`・`question-reply`・`question-reason`・`lazygtd_events.py record`）のを止める |
+| `configs/agent/hooks/lazygtd_fast_lane.py` | `external-post-guard.py`と`approval-gate.py`が読む | Lettuce222/lazygtdの変更の流れ（`--repo Lettuce222/lazygtd`の`gh pr create`・`merge`、lazygtdのcheckoutからの`git push origin <ref>:main`、mainにある`scripts/install-local.sh`）を、承認の記録なしで通すかを決める |
 | `configs/agent/hooks/tmux-socket-guard.py` | Bashの実行前 | いつも使っているtmuxサーバーを止めるコマンドを止める |
 | `configs/agent/hooks/agent-ui-guard.py` | Bashの実行前 | 人が押すボタンやほかのセッションへの入力に届くコマンド（読むだけでないOrcaのCLI、osascriptのUI操作、cliclick、いつものtmuxサーバーへのsend-keys）を確認に回す。承認の記録があれば通す |
 | `configs/agent/hooks/ask-preview-guard.py` | AskUserQuestionの前 | 全部は表示されないpreview（2000文字超え、端末に収まらない行数）と、上の返事を参照する問いを止める。`--check <file>`で下書きを確かめ、`--pages <file>`で本文をpreviewのページに分ける |
@@ -175,6 +176,7 @@ Claude CodeとCodexに読ませる指示・skill、Claude専用hook。配線と�
 | --- | --- |
 | `configs/agent/tests/test_approvals.py` | `approvals.py`と`approval-gate.py` |
 | `configs/agent/tests/test_external_post_guard.py` | `external-post-guard.py` |
+| `configs/agent/tests/test_lazygtd_fast_lane.py` | `lazygtd_fast_lane.py`と、それを使う2つのhookが、lazygtdの流れだけを通し、ほかのリポジトリや操作の守りを変えないこと |
 | `configs/agent/tests/test_tmux_socket_guard.py` | `tmux-socket-guard.py` |
 | `configs/agent/tests/test_agent_ui_guard.py` | `agent-ui-guard.py`と、`approval-gate.py`がその呼び出しの記録を使わないこと |
 | `configs/agent/tests/test_ask_preview_guard.py` | `ask-preview-guard.py` |

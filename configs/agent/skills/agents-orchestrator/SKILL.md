@@ -77,10 +77,12 @@ worker の作業が終わり、ユーザーが確かめる番になったら、�
 | ローカルで閉じる | worktree や `~/hub/workers/` の中の編集、テスト、ビルド、worktree のブランチへのコミット、`/tmp` への下書き、lazygtd の項目の読み書き | 承認なし |
 | worker の起動 | 上の 2 つだけで済む依頼（レビューの下読み、CI の失敗の調査、返信の下書き） | 承認なし。下の「出来事から自動で起動する」の上限と記録に従う |
 | 自分のブランチへの push | PR の無い自分の作業ブランチ、自分の draft PR のブランチ、自分の PR の head を fast-forward で進める push、dotfiles の main | 承認なし。force push は承認（worker なら下の「worker の実行を承認する」） |
+| lazygtd の変更の流れ | Lettuce222/lazygtd の PR の作成・マージ（`--repo Lettuce222/lazygtd` を付けたもの）、lazygtd の main への push、`sh scripts/install-local.sh`（main を build して `~/.local/bin/lazygtd` を入れ替える） | 承認なし。持ち主が体験の変更を承認なしで入れると決めたため。流れは lazygtd の `CLAUDE.md`。PR のコメント・レビュー、issue、ほかのリポジトリは下の行のとおり承認 |
 | 仲間に見える | Slack の投稿・リアクション、PR のコメント・レビュー・reviewer の指定・draft PR の作成・ready・merge、Jira の起票・コメント・状態の変更、Confluence の更新 | 承認。窓口が AskUserQuestion で聞き、承認の記録を書いてから実行する（下の「承認をもらって実行する」「外に出す文面を送る」） |
 | 共有のもの・戻せないもの | ほかの人のブランチや共有のリポジトリの main への push、共有の Docker・DB の再起動、ファイルの削除、`~/.claude` への反映、引数なしの `./install.sh` | 承認。AskUserQuestion で聞くか、手順をユーザーに頼む。worker が実行するものは下の「worker の実行を承認する」 |
 
 - 仕組みとしては、gh の書き込み（PR・issue の作成・コメント・レビュー・編集・ready・merge・close、`gh api` の書き込み）と、本文を持つ MCP の呼び出しは、`external-post-guard.py` が確認ダイアログを出す。窓口が承認の記録を書いた操作だけは、ダイアログを出さずに 1 回だけ通る（下の「承認をもらって実行する」）。ダイアログが出なくても、この表で承認が要るものは承認をもらう。
+- lazygtd の変更の流れは、hook（`lazygtd_fast_lane.py` を使う `external-post-guard.py` と `approval-gate.py`）が承認の記録なしで通す。通すのは 1 つの素のコマンドだけ（`&&` や `;` でつないだもの、`--repo` の無い gh、force push は今までどおり）。lazygtd の worker はマージのあと自分で `sh scripts/install-local.sh` を実行し、`lazygtd --version` が `+main.<コミット>` になったことを報告に書く。窓口は、lazygtd の main の checkout を `git -C ~/ghq/github.com/Lettuce222/lazygtd pull --ff-only` で更新し（入れ替えには要らない。checkout を新しく保つため）、ユーザーに lazygtd を開き直せば新しいものになると伝える。
 - 承認が要る操作は、worker の中では行わず、下書きや準備までで止めて窓口に報告させる。外に出す文面は窓口が送る（下の「外に出す文面を送る」）。それ以外の操作（force push、共有の main への push、ファイルの削除など）は、窓口が承認を聞き、worker 用の承認の記録を書いて、worker に実行し直させる（下の「worker の実行を承認する」）。
 - worker では確認ダイアログは出ない。ダイアログが出る場面では、hook（`approval-gate.py`）が代わりに実行を断り、worker が「要判断」で窓口に承認を求めてくる。窓口のセッションでは、今までどおりダイアログが出る。
 - 承認は、いつも窓口のターミナル（AskUserQuestion か確認ダイアログ）でもらう。lazygtd の TUI の承認（kind `approval`・`send` の問い）は、まだ使わない。lazygtd の問いへの答えは承認ではない。
