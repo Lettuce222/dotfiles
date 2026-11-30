@@ -101,8 +101,8 @@
           },
           {
             "type": "command",
-            "command": "python3 ~/.claude/hooks/agent-ui-guard.py --panel",
-            "timeout": 180
+            "command": "python3 ~/.claude/hooks/agent-ui-guard.py",
+            "timeout": 10
           }
         ]
       },

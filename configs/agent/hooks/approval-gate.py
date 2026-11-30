@@ -11,26 +11,17 @@ through once the user approved it there (approvals.py).
     - a one-shot record for this session matches the call -> allow, consume it
     - the session is a worker -> deny, and tell the worker to report the call
       as 「要判断」 to the orchestrator and rerun it unchanged once approved
-    - with --panel, the orchestrator -> the call is written as an ask the Hub
-      panel shows as a card (asks.new_permission), and the hook waits up to
-      AGENT_PERMISSION_WAIT seconds (120 by default) for the panel's answer:
-      allow -> allow this once, deny -> deny with the reason written, anything
-      else (terminal, no answer in time, an answer that is not the panel's for
-      the ask as written) -> no decision. The ask is removed when the hook ends.
-    - otherwise (the orchestrator without --panel, sessions outside the
-      orchestrator) -> no decision, the dialog shows as before
+    - otherwise (the orchestrator, sessions outside the orchestrator) -> no
+      decision, the dialog shows as before
 
   approval-gate.py pre          (PreToolUse)
     - a session other than the orchestrator that would write approval records
       (`approvals.py add`, the approvals directory) -> deny
-    - a session other than the orchestrator that would answer an ask
-      (`asks.py answer` or `claim`, an `*.answer.json` file of the asks
-      directory) -> deny. The Hub panel writes answers from Orca, outside any
-      Claude Code session, and an answer to the orchestrator's question is
-      what it turns into an approval.
-    - the orchestrator too, when it would write the panel's answer
-      (`asks.py answer … --by panel`) or an answer file itself -> deny. The
-      panel's answer to a permission is what lets the orchestrator's call run.
+    - a session other than the orchestrator that would answer a question of
+      lazygtd (`lazygtd questions ID CHOICE`, `question-reply`,
+      `question-reason`, `lazygtd_events.py record`) -> deny. The user answers
+      in the lazygtd TUI, or the orchestrator writes the answer it asked for;
+      a worker that answers its own question would skip the user.
     - a one-shot record for this session matches the call -> allow, consume
       it. This covers calls that get no dialog but would be refused, such as
       auto mode classifier blocks. gh writes and MCP calls with prose are left
@@ -52,11 +43,12 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 sys.dont_write_bytecode = True  # keep __pycache__ out of the hooks directory
 import approvals  # noqa: E402
-import asks  # noqa: E402
 
 RECORD_WRITE = re.compile(r"approvals\.py\b(?:(?![;&|\n]).)*\badd\b|state/approvals\b")
-ANSWER_WRITE = re.compile(r"asks\.py\b(?:(?![;&|\n]).)*\b(?:answer|claim)\b|\.answer\.json\b")
-PANEL_ANSWER = re.compile(r"asks\.py\b(?:(?![;&|\n]).)*\banswer\b(?:(?![;&|\n]).)*--by(?:=|\s+)['\"]?panel\b|\.answer\.json\b")
+ANSWER_WRITE = re.compile(
+    r"\blazygtd\b(?:(?![;&|\n]).)*(?:\bquestions\s+['\"]?\d|\bquestion-reply\b|\bquestion-reason\b)"
+    r"|lazygtd_events\.py\b(?:(?![;&|\n]).)*\brecord\b"
+)
 EDIT_TOOLS = {"Write", "Edit", "MultiEdit", "NotebookEdit"}
 SHOWN_LIMIT = 300
 
@@ -111,17 +103,7 @@ def writes_records(tool_name, tool_input):
 def writes_answers(tool_name, tool_input):
     if tool_name == "Bash":
         return bool(ANSWER_WRITE.search(tool_input.get("command") or ""))
-    if tool_name in EDIT_TOOLS:
-        path = tool_input.get("file_path") or tool_input.get("notebook_path") or ""
-        return path.endswith(".answer.json")
     return False
-
-
-def writes_panel_answers(tool_name, tool_input):
-    """Writing what only the Hub panel writes: its answers, or an answer file by hand."""
-    if tool_name == "Bash":
-        return bool(PANEL_ANSWER.search(tool_input.get("command") or ""))
-    return writes_answers(tool_name, tool_input)
 
 
 def shown(tool_name, tool_input):
@@ -152,7 +134,7 @@ def emit(event, body):
     json.dump({"hookSpecificOutput": {"hookEventName": event, **body}}, sys.stdout, ensure_ascii=False)
 
 
-def on_permission(data, panel=False):
+def on_permission(data):
     tool_name = data.get("tool_name") or ""
     tool_input = data.get("tool_input") or {}
     record, why = approvals.take(tool_name, tool_input, data.get("session_id"))
@@ -165,11 +147,6 @@ def on_permission(data, panel=False):
             "PermissionRequest",
             {"decision": {"behavior": "deny", "message": worker_guidance(tool_name, tool_input, why)}},
         )
-        return 0
-    if panel and approvals.is_orchestrator(entry):
-        decision = asks.panel_decision(entry, data)
-        if decision:
-            emit("PermissionRequest", {"decision": decision})
     return 0
 
 
@@ -194,20 +171,8 @@ def on_pre(data):
             "PreToolUse",
             {
                 "permissionDecision": "deny",
-                "permissionDecisionReason": "依頼に答えられるのは、人（Hub (local) のデスクかパネル）と窓口（orchestrator）だけです。"
+                "permissionDecisionReason": "lazygtd の問いに答えられるのは、人（lazygtd の TUI）と窓口（orchestrator）だけです。"
                 "答えが要るときは、窓口に報告して待ってください。",
-            },
-        )
-        return 0
-
-    if writes_panel_answers(tool_name, tool_input):
-        emit(
-            "PreToolUse",
-            {
-                "permissionDecision": "deny",
-                "permissionDecisionReason": "Hub の答え（--by panel、答えのファイル）を書けるのは Hub (local)（デスクかパネル）だけです。"
-                "窓口が依頼を取るときは asks.py claim、窓口の答えは --by orchestrator を使ってください。"
-                "許可の確認には、窓口からは答えられません。",
             },
         )
         return 0
@@ -230,13 +195,13 @@ def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     mode = argv[0] if argv else ""
     if mode not in ("pre", "permission"):
-        print("usage: approval-gate.py pre|permission [--panel]", file=sys.stderr)
+        print("usage: approval-gate.py pre|permission", file=sys.stderr)
         return 0  # never block a tool call because of a wiring mistake
     try:
         data = json.load(sys.stdin)
     except ValueError:
         return 0
-    return on_pre(data) if mode == "pre" else on_permission(data, panel="--panel" in argv[1:])
+    return on_pre(data) if mode == "pre" else on_permission(data)
 
 
 if __name__ == "__main__":
