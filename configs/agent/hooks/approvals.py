@@ -32,11 +32,17 @@ session (CLAUDE_CODE_SESSION_ID) is the orchestrator, and approval-gate.py
 denies tool calls from other sessions that would write records. Workers run as
 the same user, so these checks catch mistakes; they are not a sandbox.
 
+Records are also written by lazygtd-approval.py, the hook the lazygtd TUI
+calls when the user approves a question of kind approval or send there. Those
+records carry `question` (the lazygtd question ID) and `source: "lazygtd"`.
+
 CLI (run by the orchestrator):
   approvals.py add bash --command '<exact command>' [--worker NAME] [--ttl SECONDS] [--note TEXT]
   approvals.py add mcp --tool <tool name> --params '<json of the other fields>'
                        [--body-file <draft> [--body-key text]] [--worker NAME] [--ttl] [--note]
   approvals.py list
+  approvals.py show --question N
+      The unused record written for lazygtd question N, as JSON; exit 4 when there is none.
 """
 
 import argparse
@@ -317,6 +323,14 @@ def take(tool_name, tool_input, session_id, directory=None, now=None):
     return None, near_miss
 
 
+def for_question(question, directory=None):
+    """The live record lazygtd-approval.py wrote for a lazygtd question, or None."""
+    for _, rec in load_all(directory):
+        if rec.get("question") == question and rec.get("source") == "lazygtd":
+            return rec
+    return None
+
+
 def has_records(directory=None):
     return any(True for _ in load_all(directory))
 
@@ -359,11 +373,20 @@ def main(argv=None):
             p.add_argument("--body-key", default=None, help="本文を入れる key（text、body など）")
 
     sub.add_parser("list")
+    show = sub.add_parser("show")
+    show.add_argument("--question", type=int, required=True, help="lazygtd の問いの ID")
     args = ap.parse_args(argv)
 
     if args.cmd == "list":
         for _, rec in load_all():
             print(json.dumps(rec, ensure_ascii=False))
+        return 0
+    if args.cmd == "show":
+        rec = for_question(args.question)
+        if rec is None:
+            print(f"approvals.py: lazygtd の問い #{args.question} の承認の記録はありません", file=sys.stderr)
+            return 4
+        print(json.dumps(rec, ensure_ascii=False))
         return 0
 
     if not writer_is_orchestrator():

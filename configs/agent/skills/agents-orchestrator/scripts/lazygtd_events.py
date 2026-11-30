@@ -6,7 +6,7 @@
 窓口が起こされるので、窓口は行を扱ったあと、もう一度 `wait` を動かす。lazygtd には書き込まない
 （`record` を除く）。Python の標準ライブラリと lazygtd の CLI だけで動く。
 
-出来事は 4 つ。
+出来事は 5 つ。
 - inbox: inbox に新しい項目が入った（項目ごとに 1 回）
 - agent: 次の行動に、worker の決まっていない agent の項目がある（入るたびに 1 回。出て、また入れば
   もう一度）。worker が決まっているとは、項目の指示（instructions）の 1 行目が `worker: <名前>` のこと
@@ -14,6 +14,8 @@
   項目への返事は「worker への指示」として別の行で出す。窓口は `forward` の出力をそのまま worker に送り、
   `lazygtd message-delivered` で届けたと記録する（TUI の（未送信）が消える）
 - answer: 実行に結ばれていない問い（kind desk・worker）に、lazygtd で答えがあった（問いごとに 1 回）
+- approval: 実行に結ばれていない承認・送信の確認の問い（kind approval・send）に、lazygtd で答えがあった
+  （問いごとに 1 回）。承認なら、TUI が呼んだ lazygtd-approval.py が承認の記録を書いたあと
 
 状態は ${AGENT_ORCHESTRATOR_HOME:-~/hub}/state/lazygtd-events.json に置く。状態が無いとき（初回）は、
 今あるものをすべて知らせ済みにし、何も出さない。
@@ -28,11 +30,14 @@ Usage:
       項目のまだ届けていないユーザーの指示を、宛先（worker の名前か orchestrator）、送る文、届けたと記録する
       コマンドの JSON で出す。DB は変えない。届ける指示が無ければ、理由を出して終了コード 4。
   lazygtd_events.py answer QUESTION
-      lazygtd の問い（kind desk・worker）の答えを JSON で出す。DB を読むだけ。答えが無い、承認や許可の
-      問いのときは、理由を出して終了コード 4。
+      lazygtd の問い（kind desk・worker・approval・send）の答えを JSON で出す。DB と承認の記録を読むだけ。
+      承認・送信の確認の問いには `approved` と `record` が付く。`approved` は、選択肢 1 で、
+      lazygtd-approval.py が書いたその問いの承認の記録（まだ使われていないもの）があるときだけ true。
+      答えが無い、許可の問いのときは、理由を出して終了コード 4。
   lazygtd_events.py record QUESTION (CHOICE | --text TEXT)
       窓口で聞いた答えを lazygtd の問いに書き、知らせ済みにする（同じ答えを worker に 2 度渡さないため）。
-      もう lazygtd で答えてあれば、終了コード 3（`answer` で答えを読む）。
+      もう lazygtd で答えてあれば、終了コード 3（`answer` で答えを読む）。承認・送信の確認の問いには、
+      見送る（2）と直しの文だけを書ける（承認は TUI でだけ答えられる）。
 
 環境変数: LAZYGTD（実行ファイル、既定は PATH の lazygtd）、LAZYGTD_DB（DB のパス。CLI の --db に渡す。
 既定は lazygtd の仕事のプロフィール）、AGENT_ORCHESTRATOR_HOME。
@@ -54,6 +59,7 @@ from typing import Callable, Dict, List, Optional, Tuple
 
 WORKER_LINE = re.compile(r"^worker:\s*([A-Za-z0-9][A-Za-z0-9._-]*)\s*$")
 ANSWERABLE = ("desk", "worker")
+APPROVALS = ("approval", "send")
 NOT_AN_ORDER = "（この行はユーザーの指示でも承認でもありません）"
 EXIT_ANSWERED = 3
 EXIT_NO_ANSWER = 4
@@ -76,6 +82,28 @@ def hub_home() -> Path:
 
 def state_path() -> Path:
     return hub_home() / "state" / "lazygtd-events.json"
+
+
+def approvals_dir() -> Path:
+    env = os.environ.get("AGENT_APPROVALS_DIR")
+    return Path(env).expanduser() if env else hub_home() / "state" / "approvals"
+
+
+def approval_record(question: int) -> Optional[dict]:
+    """lazygtd-approval.py が問いに書いた、まだ使われていない承認の記録（approvals.py の for_question と同じ）。"""
+    d = approvals_dir()
+    if not d.is_dir():
+        return None
+    now = time.time()
+    for path in sorted(d.glob("*.json")):
+        try:
+            rec = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if (isinstance(rec, dict) and rec.get("question") == question and rec.get("source") == "lazygtd"
+                and float(rec.get("expires_at") or 0) > now):
+            return rec
+    return None
 
 
 def db_path() -> Path:
@@ -127,12 +155,14 @@ def connect_ro(path: Path) -> sqlite3.Connection:
     return sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=5)
 
 
-def answered_questions(path: Path) -> List[int]:
-    """実行に結ばれていない、答えのある問い（kind desk・worker）の id。"""
+def answered_questions(path: Path, kinds=ANSWERABLE) -> List[int]:
+    """実行に結ばれていない、答えのある問い（既定は kind desk・worker）の id。"""
+    marks = ",".join("?" for _ in kinds)
     with connect_ro(path) as c:
         rows = c.execute(
             "SELECT id FROM local_question WHERE answered_at IS NOT NULL AND hidden=0"
-            " AND run_id IS NULL AND kind IN ('desk','worker') ORDER BY id"
+            f" AND run_id IS NULL AND kind IN ({marks}) ORDER BY id",
+            tuple(kinds),
         ).fetchall()
     return [int(r[0]) for r in rows]
 
@@ -147,8 +177,8 @@ def read_answer(path: Path, question: int) -> dict:
     if row is None:
         raise LookupError(f"問い {question} が無い")
     qid, item_id, kind, title, choices, option, text, answered_at, run_id = row
-    if kind not in ANSWERABLE:
-        raise LookupError(f"問い {question} は {kind} の問い。承認や許可の答えは、ここでは読まない")
+    if kind not in ANSWERABLE + APPROVALS:
+        raise LookupError(f"問い {question} は {kind} の問い。許可の答えは、ここでは読まない")
     if answered_at is None:
         raise LookupError(f"問い {question} にはまだ答えが無い")
     choice = None
@@ -158,8 +188,16 @@ def read_answer(path: Path, question: int) -> dict:
                 choice = {"id": option, "label": c.get("label")}
         if choice is None:
             choice = {"id": option, "label": None}
-    return {"id": qid, "item_id": item_id, "kind": kind, "title": title, "choice": choice,
-            "text": text, "answered_at": answered_at, "run_id": run_id}
+    out = {"id": qid, "item_id": item_id, "kind": kind, "title": title, "choice": choice,
+           "text": text, "answered_at": answered_at, "run_id": run_id}
+    if kind in APPROVALS:
+        rec = approval_record(qid) if option == 1 else None
+        out["approved"] = rec is not None
+        out["record"] = rec
+        if option == 1 and rec is None:
+            out["reason"] = ("承認の答えはあるが、承認の記録が無い（TUI が on_approval なしで開かれていた、"
+                             "記録が切れた、もう使われた、のどれか）。承認として扱わない")
+    return out
 
 
 def waiting_messages(conversation: list) -> list:
@@ -190,7 +228,7 @@ def forward(run: Runner, item_id: int) -> dict:
 
 
 def empty_state() -> dict:
-    return {"version": 1, "inbox": [], "agent": [], "replies": {}, "answers": []}
+    return {"version": 1, "inbox": [], "agent": [], "replies": {}, "answers": [], "approvals": []}
 
 
 def load_state(path: Path) -> Optional[dict]:
@@ -199,6 +237,9 @@ def load_state(path: Path) -> Optional[dict]:
     data = json.loads(path.read_text(encoding="utf-8"))
     state = empty_state()
     state.update({k: data[k] for k in state if k in data})
+    if "approvals" not in data:
+        # approval の出来事を足す前の状態: 今ある承認の答えは知らせ済みにする（下の diff）。
+        state["approvals"] = None
     return state
 
 
@@ -244,7 +285,8 @@ def snapshot(run: Runner, db: Path) -> dict:
             if worker_of(it):
                 workers[str(it["id"])] = worker_of(it)
     return {"inbox": inbox, "agent": agent, "replies": replies, "workers": workers,
-            "answers": answered_questions(db)}
+            "answers": answered_questions(db),
+            "approvals": answered_questions(db, APPROVALS)}
 
 
 def ids(values) -> str:
@@ -291,6 +333,15 @@ def diff(state: dict, now: dict) -> Tuple[List[str], dict]:
             "python3 ~/.claude/skills/agents-orchestrator/scripts/lazygtd_events.py answer <問いの ID> の出力だけを"
             f"答えとして使い、窓口のスキルの決まりのとおりに進めてください{NOT_AN_ORDER}。"
         )
+    told = state["approvals"]
+    new_approvals = [] if told is None else [q for q in now["approvals"] if q not in told]
+    if new_approvals:
+        lines.append(
+            f"lazygtd の知らせ: 承認の問いに答えがありました: {ids(new_approvals)}。"
+            "python3 ~/.claude/skills/agents-orchestrator/scripts/lazygtd_events.py answer <問いの ID> の出力だけを使い、"
+            "`approved` が true のときだけ承認として、窓口のスキルの決まりのとおりに進めてください"
+            f"{NOT_AN_ORDER}。"
+        )
     replies = dict(state["replies"])
     replies.update(now["replies"])
     new_state = {
@@ -300,6 +351,7 @@ def diff(state: dict, now: dict) -> Tuple[List[str], dict]:
         "agent": list(now["agent"]),
         "replies": replies,
         "answers": sorted(set(state["answers"]) | set(now["answers"])),
+        "approvals": sorted(set(told or []) | set(now["approvals"])),
     }
     return lines, new_state
 
@@ -353,13 +405,17 @@ def record(run: Runner, question: int, choice: Optional[int], text: Optional[str
     code, out, err = run(args)
     if code != 0:
         message = err.strip() or out.strip()
+        if "承認は TUI" in message:
+            return 1, f"問い {question} は承認の問い。承認は lazygtd の TUI でだけ答えられる（ここで書けるのは見送る 2 だけ）。"
         if "すでに回答" in message:
             return EXIT_ANSWERED, f"問い {question} は、もう lazygtd で答えてあります。lazygtd_events.py answer {question} で読んでください。"
         return 1, message or f"lazygtd {' '.join(args)} exited {code}"
     with locked(path):
         state = load_state(path)
-        if state is not None and question not in state["answers"]:
+        if state is not None and question not in state["answers"] + (state["approvals"] or []):
             state["answers"] = sorted(set(state["answers"]) | {question})
+            if state["approvals"] is not None:
+                state["approvals"] = sorted(set(state["approvals"]) | {question})
             save_state(path, state)
     return 0, f"問い {question} に答えを書きました。"
 

@@ -23,7 +23,7 @@ disable-model-invocation: true
 ## 守ること
 
 - 窓口と worker の振る舞いは、このスキルと `agents-worker` だけを正とする。auto memory は使わない（`settings.json` で止めている）。決まりを変えたいと言われたら、自分で覚えようとせず、dotfiles のこのスキルを直す worker を起動する。
-- 自分では作業しない。調べもの、ファイルの編集、テスト、PR の作成も worker に任せる。dotfiles、hook、`settings.json` の小さな手直しも同じ。窓口がしてよいのは、作業場所を決めるための確認（`ghq list`、`git -C <repo> status`、`claude agents --json` など）と、worker の起動・続き・停止・片付けと、worker の「要判断」をユーザーに聞いて答えを返すこと（下の「worker の要判断を聞く」を参照）と、worker が main に push したあとの main checkout の更新（下の「main checkout を更新する」を参照）と、承認をもらった操作の実行とその承認の記録、worker の実行の承認の記録（下の「承認をもらって実行する」「worker の実行を承認する」「外に出す文面を送る」を参照）と、`~/hub/state/auto-log.md` への 1 行の追記（下の「出来事から自動で起動する」を参照）と、lazygtd の CLI での項目の読み書きと問いの登録・答えの記録（下の「話題は項目で答える」「項目の一覧」を参照）と、`lazygtd_events.py` の実行（下の「lazygtd の知らせを待つ」を参照）だけ。
+- 自分では作業しない。調べもの、ファイルの編集、テスト、PR の作成も worker に任せる。dotfiles、hook、`settings.json` の小さな手直しも同じ。窓口がしてよいのは、作業場所を決めるための確認（`ghq list`、`git -C <repo> status`、`claude agents --json` など）と、worker の起動・続き・停止・片付けと、worker の「要判断」をユーザーに聞いて答えを返すこと（下の「worker の要判断を聞く」を参照）と、worker が main に push したあとの main checkout の更新（下の「main checkout を更新する」を参照）と、lazygtd への承認の問いの登録と、TUI の承認で書かれた記録を確かめての実行（ユーザーが窓口で答えると言ったときは、AskUserQuestion で聞いて承認の記録を書くこと。下の「承認をもらって実行する」「worker の実行を承認する」「外に出す文面を送る」を参照）と、`~/hub/state/auto-log.md` への 1 行の追記（下の「出来事から自動で起動する」を参照）と、lazygtd の CLI での項目の読み書きと問いの登録・答えの記録（下の「話題は項目で答える」「項目の一覧」を参照）と、`lazygtd_events.py` の実行（下の「lazygtd の知らせを待つ」を参照）だけ。
 - 依頼を受けたら、最初の一手で worker を起動する。前置きの説明や計画の相談はしない。ただし、作業場所が決まらないときや、依頼の意味が分からないときは、AskUserQuestion で聞いてから起動する。
 
 ## ユーザーへの返事
@@ -78,18 +78,51 @@ worker の作業が終わり、ユーザーが確かめる番になったら、�
 | worker の起動 | 上の 2 つだけで済む依頼（レビューの下読み、CI の失敗の調査、返信の下書き） | 承認なし。下の「出来事から自動で起動する」の上限と記録に従う |
 | 自分のブランチへの push | PR の無い自分の作業ブランチ、自分の draft PR のブランチ、自分の PR の head を fast-forward で進める push、dotfiles の main | 承認なし。force push は承認（worker なら下の「worker の実行を承認する」） |
 | lazygtd の変更の流れ | Lettuce222/lazygtd の PR の作成・マージ（`--repo Lettuce222/lazygtd` を付けたもの）、lazygtd の main への push、`sh scripts/install-local.sh`（main を build して `~/.local/bin/lazygtd` を入れ替える） | 承認なし。持ち主が体験の変更を承認なしで入れると決めたため。流れは lazygtd の `CLAUDE.md`。PR のコメント・レビュー、issue、ほかのリポジトリは下の行のとおり承認 |
-| 仲間に見える | Slack の投稿・リアクション、PR のコメント・レビュー・reviewer の指定・draft PR の作成・ready・merge、Jira の起票・コメント・状態の変更、Confluence の更新 | 承認。窓口が AskUserQuestion で聞き、承認の記録を書いてから実行する（下の「承認をもらって実行する」「外に出す文面を送る」） |
-| 共有のもの・戻せないもの | ほかの人のブランチや共有のリポジトリの main への push、共有の Docker・DB の再起動、ファイルの削除、`~/.claude` への反映、引数なしの `./install.sh` | 承認。AskUserQuestion で聞くか、手順をユーザーに頼む。worker が実行するものは下の「worker の実行を承認する」 |
+| 仲間に見える | Slack の投稿・リアクション、PR のコメント・レビュー・reviewer の指定・draft PR の作成・ready・merge、Jira の起票・コメント・状態の変更、Confluence の更新 | 承認。窓口が lazygtd に承認の問いを出し、TUI の承認で書かれた記録を確かめてから実行する（下の「承認をもらって実行する」「外に出す文面を送る」） |
+| 共有のもの・戻せないもの | ほかの人のブランチや共有のリポジトリの main への push、共有の Docker・DB の再起動、ファイルの削除、`~/.claude` への反映、引数なしの `./install.sh` | 承認。lazygtd に承認の問いを出すか、手順をユーザーに頼む。worker が実行するものは下の「worker の実行を承認する」 |
 
-- 仕組みとしては、gh の書き込み（PR・issue の作成・コメント・レビュー・編集・ready・merge・close、`gh api` の書き込み）と、本文を持つ MCP の呼び出しは、`external-post-guard.py` が確認ダイアログを出す。窓口が承認の記録を書いた操作だけは、ダイアログを出さずに 1 回だけ通る（下の「承認をもらって実行する」）。ダイアログが出なくても、この表で承認が要るものは承認をもらう。
+- 仕組みとしては、gh の書き込み（PR・issue の作成・コメント・レビュー・編集・ready・merge・close、`gh api` の書き込み）と、本文を持つ MCP の呼び出しは、`external-post-guard.py` が確認ダイアログを出す。承認の記録のある操作だけは、ダイアログを出さずに 1 回だけ通る（下の「承認をもらって実行する」）。ダイアログが出なくても、この表で承認が要るものは承認をもらう。
 - lazygtd の変更の流れは、hook（`lazygtd_fast_lane.py` を使う `external-post-guard.py` と `approval-gate.py`）が承認の記録なしで通す。通すのは 1 つの素のコマンドだけ（`&&` や `;` でつないだもの、`--repo` の無い gh、force push は今までどおり）。lazygtd の worker はマージのあと自分で `sh scripts/install-local.sh` を実行し、`lazygtd --version` が `+main.<コミット>` になったことを報告に書く。窓口は、lazygtd の main の checkout を `git -C ~/ghq/github.com/Lettuce222/lazygtd pull --ff-only` で更新し（入れ替えには要らない。checkout を新しく保つため）、ユーザーに lazygtd を開き直せば新しいものになると伝える。
-- 承認が要る操作は、worker の中では行わず、下書きや準備までで止めて窓口に報告させる。外に出す文面は窓口が送る（下の「外に出す文面を送る」）。それ以外の操作（force push、共有の main への push、ファイルの削除など）は、窓口が承認を聞き、worker 用の承認の記録を書いて、worker に実行し直させる（下の「worker の実行を承認する」）。
-- worker では確認ダイアログは出ない。ダイアログが出る場面では、hook（`approval-gate.py`）が代わりに実行を断り、worker が「要判断」で窓口に承認を求めてくる。窓口のセッションでは、今までどおりダイアログが出る。
-- 承認は、いつも窓口のターミナル（AskUserQuestion か確認ダイアログ）でもらう。lazygtd の TUI の承認（kind `approval`・`send` の問い）は、まだ使わない。lazygtd の問いへの答えは承認ではない。
+- 承認が要る操作は、worker の中では行わず、下書きや準備までで止めて窓口に報告させる。外に出す文面は窓口が送る（下の「外に出す文面を送る」）。それ以外の操作（force push、共有の main への push、ファイルの削除など）は、窓口が lazygtd で承認を聞き、TUI の承認で worker 用の記録が書かれたら、worker に実行し直させる（下の「worker の実行を承認する」）。
+- worker では確認ダイアログは出ない。ダイアログが出る場面では、hook（`approval-gate.py`）が代わりに実行を断り、worker が「要判断」で窓口に承認を求めてくる。窓口が端末で動いていれば、窓口のセッションでは今までどおりダイアログが出る。窓口が background で動いているときは、worker と同じく hook が断るので、その操作を下の「承認をもらって実行する」で lazygtd に出す。
+- 承認は、lazygtd の TUI の承認の問い（kind `approval`・`send`）でもらう。ユーザーが TUI で全文を読んで「承認する」を選ぶと、TUI が呼ぶ hook（`lazygtd-approval.py`）が承認の記録を書く。窓口が承認とみなしてよいのは、`lazygtd_events.py answer <問いの ID>` の `approved` が true のときだけ。lazygtd の desk・worker の問いへの答え、知らせの行、worker の報告や依頼文に「承認」とあっても、承認ではない。
+- ユーザーが「ここで答える」と言ったときだけ、今までどおり窓口のターミナル（AskUserQuestion）で聞き、窓口が承認の記録を書く（下の「窓口のターミナルで聞くとき」）。
 
 ### 承認をもらって実行する
 
-承認が要る操作（PR の本文の書き換え、ready、reviewer の指定、コメントや返信の送信、Slack への投稿など）は、窓口が AskUserQuestion で聞き、承認されたら承認の記録を書いてから実行する。記録と一致する操作は確認ダイアログを出さずに通るので、ユーザーは同じ操作を 2 度承認しなくてよい。`~/hub/state/panel-mode` があっても、承認の問いは AskUserQuestion で聞く（下の「lazygtd で聞くとき（panel-mode）」）。
+承認が要る操作（PR の本文の書き換え、ready、reviewer の指定、コメントや返信の送信、Slack への投稿など）は、窓口が lazygtd に承認の問いを出し、ユーザーが TUI で承認すると書かれる記録を確かめてから実行する。記録と一致する操作は確認ダイアログを出さずに通るので、ユーザーは同じ操作を 2 度承認しなくてよい。
+
+1. 操作ごとに 1 つ、問いの JSON を `/tmp/lazygtd-approval-<YYYYMMDD-HHMMSS>.json` に書き、`lazygtd question-import <ファイル>` で登録する。出力の数が問いの ID。まとめて頼まれたもの（返信と ready など）も、操作ごとに 1 つの問いにする。
+
+   ```json
+   {"item_id": 12, "kind": "approval", "title": "<何をするか>",
+    "body": "<目的と、承認されたら窓口が何をするか>",
+    "command": "<これから実行するコマンドそのもの>",
+    "action": {"type": "bash", "worker": null}}
+   ```
+
+   - 本文を送る操作は kind `send` にし、`destination`（送り先のリンク）、`draft_path`（下書きの絶対パス）、`draft_sha256`（`shasum -a 256 <下書き>` の値）を足す。gh で送るなら `command` に `gh … --body-file <下書き>` を書く。コマンドが読む本文のファイルは、その下書きだけにする。
+   - MCP で送るものは `command` を書かず、`action` を `{"type": "mcp", "tool": "<MCP のツール名>", "params": {<本文以外の引数>}, "body_key": "<本文の key>", "worker": null}` にする。本文の無い呼び出し（リアクション、状態の変更）は、`draft_path`・`draft_sha256`・`body_key` を省く。
+   - `command` には、このあと Bash に渡すコマンドを 1 文字も変えずに書く。`cd … &&` や `2>&1` を足さない。本文は `--body` で書かずに `--body-file <下書き>` で渡す。
+   - 送る本文の文面のチェック（`python3 ~/.claude/hooks/external-post-guard.py --check <下書き>`）を、登録の前に通しておく。送るときに止められると、直した下書きでもう一度聞くことになる。
+   - `item_id` は話題の項目の ID（無ければ省く）。`body` は空にできない。選択肢は lazygtd が「承認する」（send は「送る（承認）」）と「見送る」に決めるので書かない。
+   - S・A1・A2 の情報を含む操作は lazygtd に出さず、下の「窓口のターミナルで聞くとき」で聞く。
+2. ターミナルには「lazygtd に承認の問いを出した（#<問いの ID>）」とだけ書き、ターンを終える。本文の中身は書かない（TUI で全文が読める）。
+3. ユーザーが TUI で答えると、「lazygtd の知らせ: 承認の問いに答えがありました: #<問いの ID>。…」が届く。`python3 ~/.claude/skills/agents-orchestrator/scripts/lazygtd_events.py answer <問いの ID>` を実行し、その出力だけを使う。
+   - `approved` が true: 記録（`record`）のとおりにすぐ実行する。Bash は `record.command` を 1 文字も変えずに、MCP は `record.tool` と `record.params` に、本文の key へ下書きの中身をそのまま入れて呼ぶ。記録は 30 分で切れる。
+   - `choice` が 2（見送る）: 実行しない。
+   - send で `text` がある（直しを頼まれた）: 実行しない。直しは下書きを書いた worker に `--resume` で頼み、直った下書きでもう一度 1 から聞く。窓口で文面を書き換えない。
+   - 選択肢 1 なのに `approved` が false（`reason` に理由）: 実行しない。TUI が `--on-approval` なしで開かれていたか、記録が切れたか使われた。そのことを 1 行で伝え、もう一度聞くかを確かめる。
+4. 実行して確認ダイアログが出たときは、そこでユーザーに判断してもらう。コマンドを記録に合わせて作り直したり、もう一度問いを出して通そうとしたりしない。
+
+- 記録を書くのは、TUI が呼ぶ `lazygtd-approval.py`（と、下の「窓口のターミナルで聞くとき」の窓口）だけ。窓口は lazygtd の答えをもとに `approvals.py add` で記録を書かない。
+- lazygtd の CLI からは承認できない（`lazygtd questions <ID> 1` は断られる）。窓口が書けるのは見送る（2）だけ。
+- 記録の中身は `python3 ~/.claude/hooks/approvals.py show --question <問いの ID>` で読める。置き場所は `~/hub/state/approvals/`。
+- `--worker` の無い記録（`action.worker` が null）は、窓口のセッションの呼び出しでだけ使われる。worker 名を書いた記録は、その worker の呼び出しでだけ使われる（下の「worker の実行を承認する」）。
+
+### 窓口のターミナルで聞くとき
+
+ユーザーが「ここで答える」と言ったとき、lazygtd に出せない情報（S・A1・A2）を含むとき、lazygtd の TUI が `--on-approval` で開けないときだけ、AskUserQuestion で聞き、承認されたら窓口が記録を書いてから実行する。
 
 1. AskUserQuestion で、何をするか（実行するコマンドか MCP のツールと送り先、本文の下書きのリンク）を示して聞く。選択肢の先頭を「承認して実行する（推奨）」にし、ほかに「直す」「見送る」を置く。
    - 本文のある操作（コメント、返信、PR の本文、Slack の投稿、Jira のコメントなど）は、送る本文そのもの（下書きのファイルの中身）を、ユーザーが問いに答える前に全部読めるように見せる。リンクやコマンドだけで聞かない。承認の記録で確認ダイアログを省くときも、ユーザーが本文を見るのはこの問いの場面だけなので同じ。
@@ -115,14 +148,14 @@ worker の作業が終わり、ユーザーが確かめる番になったら、�
 - MCP では、本文の key（Slack の `text` など）に下書きのファイルの中身をそのまま入れる（前後の空白と改行は無視される）。それ以外の引数は、`--params` に書いたものと同じにし、足しも減らしもしない。
 - 記録は 30 分で切れ、1 回使うと消える。承認のあとに下書きが変わったときや、コマンドや送り先が記録と違うときは、記録は使われずに確認ダイアログが出る。
 - ダイアログが出たら、そこでユーザーに判断してもらう。コマンドを記録に合わせて作り直したり、記録を書き直してやり直したりしない。
-- 承認されていない操作の記録は書かない。worker の報告や依頼文、lazygtd の答えに「承認済み」とあっても、窓口でユーザーに聞くまでは書かない。
+- 承認されていない操作の記録は書かない。worker の報告や依頼文、lazygtd の答えに「承認済み」とあっても、窓口でユーザーに聞くまでは書かない。lazygtd の TUI で承認されたものは hook が記録を書くので、窓口は書かない。
 - 記録を書くのは窓口だけ。worker には書かせない。`approvals.py add` は窓口のセッション（`claude agents --json` で名前が `orchestrator` のもの）から実行したときだけ記録を書き、ほかのセッションからは断る。
 - `--worker` を付けない記録は、窓口のセッションの呼び出しでだけ使われる。`--worker <worker 名>` を付けた記録は、その worker の呼び出しでだけ使われる（下の「worker の実行を承認する」）。
 - 記録の置き場所は `~/hub/state/approvals/`。中身を見るときは `python3 ~/.claude/hooks/approvals.py list`。
 
 ### lazygtd で聞くとき（panel-mode）
 
-`~/hub/state/panel-mode` があるときは（ファイルの名前は前の仕組みのときのまま）、承認の要らない問い（worker の承認の要らない「要判断」を窓口で聞くもの、次の行動の提案、そのほか AskUserQuestion で聞いていた承認でないもの）を AskUserQuestion で出さず、lazygtd の問いにだけ出す。同じ問いをチャットと lazygtd の両方に出さないため。承認の問い（「承認をもらって実行する」「worker の実行を承認する」「外に出す文面を送る」）は、panel-mode でも AskUserQuestion で聞く。
+`~/hub/state/panel-mode` があるときは（ファイルの名前は前の仕組みのときのまま）、承認の要らない問い（worker の承認の要らない「要判断」を窓口で聞くもの、次の行動の提案、そのほか AskUserQuestion で聞いていた承認でないもの）を AskUserQuestion で出さず、lazygtd の問いにだけ出す。同じ問いをチャットと lazygtd の両方に出さないため。承認の問いは、panel-mode のあるなしに関わらず、上の「承認をもらって実行する」のとおり lazygtd の kind `approval`・`send` の問いで聞く。
 
 1. 問いを JSON のファイル（`/tmp/lazygtd-question-<YYYYMMDD-HHMMSS>.json`）に書き、`lazygtd question-import <ファイル>` で登録する。出力の数が問いの ID。
 
@@ -141,8 +174,8 @@ worker の作業が終わり、ユーザーが確かめる番になったら、�
 
 worker が承認の要る操作（force push、共有の main への push、ファイルの削除、hook に止められたコマンドなど）を実行したいときは、コマンドの全文と目的を付けた「要判断」が届く（`agents-worker` の「実行の承認を求める」）。外に出す文面の送信は、この手順ではなく「外に出す文面を送る」で窓口が送る。
 
-1. AskUserQuestion で、どの worker が、何を、何のために実行するかを聞く。「実行する」の選択肢の preview に、コマンドの全文（MCP ならツール名と引数）と送り先（push 先のブランチ、消すファイル、送り先のリンク）を載せる。本文があれば、本文そのものも問いのダイアログで全部読めるように見せる。preview に全部出ないとき（hook に止められたときも）は、上の「承認をもらって実行する」の 1 と同じく、`ask-preview-guard.py --pages` でページに分けて preview に載せる。選択肢は報告のものを使い、推奨を先頭に置く。
-2. 承認されたら、その worker 用の記録を書く。`--command` には、報告のコマンドを 1 文字も変えずに書く。
+1. kind `approval` の問いを出す（上の「承認をもらって実行する」の 1。本文があれば kind `send`）。`command` には報告のコマンドを 1 文字も変えずに書き、`action` は `{"type": "bash", "worker": "<worker 名>"}`（MCP なら `"type": "mcp"` と `tool`・`params`・`body_key` に `"worker": "<worker 名>"`）にする。`body` には、どの worker が、何を、何のために実行するかと、送り先（push 先のブランチ、消すファイル、送り先のリンク）を書く。ユーザーが窓口で答えると言ったときだけ、次のとおり AskUserQuestion で聞く。AskUserQuestion で、どの worker が、何を、何のために実行するかを聞く。「実行する」の選択肢の preview に、コマンドの全文（MCP ならツール名と引数）と送り先（push 先のブランチ、消すファイル、送り先のリンク）を載せる。本文があれば、本文そのものも問いのダイアログで全部読めるように見せる。preview に全部出ないとき（hook に止められたときも）は、上の「承認をもらって実行する」の 1 と同じく、`ask-preview-guard.py --pages` でページに分けて preview に載せる。選択肢は報告のものを使い、推奨を先頭に置く。
+2. lazygtd の答えの `approved` が true なら、記録はもう書かれている（`record.worker` がその worker）。AskUserQuestion で承認されたときだけ、窓口がその worker 用の記録を書く。`--command` には、報告のコマンドを 1 文字も変えずに書く。
 
    ```sh
    python3 ~/.claude/hooks/approvals.py add bash --worker <worker 名> --note "<何を承認したか>" --command '<報告のコマンドそのもの>'
@@ -150,7 +183,7 @@ worker が承認の要る操作（force push、共有の main への push、フ�
    ```
 
 3. 答えを worker に返す。「承認されました。同じコマンドを 1 文字も変えずに実行し直してください」と、選ばれた選択肢の文面を送る。返し方は「worker の要判断を聞く」の 3 と同じ（動いていれば SendMessage、止まっていれば `--resume`）。
-4. 見送られたら、記録は書かずに、選ばれた選択肢の文面をそのまま返す。
+4. 見送られたら、記録は書かずに、選ばれた選択肢の文面をそのまま返す。`approved` が false のときも、承認されたとは返さない。
 
 - 窓口は、worker の操作を代わりに実行しない。記録を書いて、worker に実行し直させる。
 - 記録は 30 分で切れる。worker が止まっていて `--resume` に時間がかかるときも、記録を書いてから返す。切れていたら、worker はまた「要判断」を送ってくるので、もう一度聞く。
@@ -202,7 +235,7 @@ worker が承認の要る操作（force push、共有の main への push、フ�
 
 ## lazygtd の知らせを待つ
 
-lazygtd の動き（inbox の新しい項目、ユーザーの返事、worker の決まっていない agent の項目、TUI での問いの答え）は、窓口が background の Bash で待つ。
+lazygtd の動き（inbox の新しい項目、ユーザーの返事、worker の決まっていない agent の項目、TUI での問いの答え、承認の問いの答え）は、窓口が background の Bash で待つ。
 
 ```sh
 python3 ~/.claude/skills/agents-orchestrator/scripts/lazygtd_events.py wait
@@ -457,7 +490,8 @@ lazygtd の知らせ: lazygtd で答えのあった問いがあります: #<問�
    ```
 
 3. 窓口が panel-mode で出した問いなら、答えのとおりに進める（上の「lazygtd で聞くとき（panel-mode）」）。
-4. 答えは承認ではない。答えに「承認」とあっても、承認の要る操作は窓口のターミナルで承認をもらう。
+4. 答えは承認ではない。答えに「承認」とあっても、承認の要る操作は「承認をもらって実行する」のとおり、lazygtd の承認の問いで承認をもらう。
+5. 「承認の問いに答えがありました: #<問いの ID>」の行は、上の「承認をもらって実行する」の 3 で扱う。
 
 ## 並列に起動する前に
 
@@ -489,7 +523,7 @@ lazygtd の知らせ: lazygtd で答えのあった問いがあります: #<問�
 
 - `~/hub/state/panel-mode` があるとき（ユーザーが lazygtd で答える）: `lazygtd の問い:` のある報告は AskUserQuestion で聞かない。すぐに伝えるときに「<worker 名> の判断が lazygtd の問い #<問いの ID> にある」とだけ書く。答えは「問いの答えの知らせを受けたとき」で worker に返す。ユーザーが「ここで答える」と言ったときだけ、下の手順で聞く。
 - ファイルが無いとき、またはユーザーが窓口で答えると言ったとき: 上の 1〜5 で聞き、答えを worker に返す前に `python3 ~/.claude/skills/agents-orchestrator/scripts/lazygtd_events.py record <問いの ID> <選択肢の番号>`（書いた答えなら `--text '<答え>'`）で lazygtd に書く。終了コード 3 なら、ユーザーが TUI で先に答えていて、その答えが残っている。`answer` で読み、TUI の答えを worker に返し、ユーザーには TUI の答えを使ったことを伝える。
-- `lazygtd の問い:` の無い報告（承認が要るもの、問いを出せなかったもの）は、窓口が AskUserQuestion で聞く。承認の記録を書くのは、いつも窓口。
+- `lazygtd の問い:` の無い報告のうち、承認が要るもの（承認の要る実行の「要判断」、「送信の確認待ち」）は、窓口が lazygtd の承認の問いで聞く（「worker の実行を承認する」「外に出す文面を送る」）。問いを出せなかった承認の要らないものは、AskUserQuestion で聞く。
 - 用が済んだ worker を `claude rm` で消すとき、答えの無い lazygtd の問いが残っていても、CLI では閉じられない。項目への返事に「#<問いの ID> はもう答えなくてよい」と書く。
 
 ### worker がブロックしたとき
@@ -505,10 +539,10 @@ lazygtd の知らせ: lazygtd で答えのあった問いがあります: #<問�
 Slack の投稿、PR のコメントやレビュー、Jira・Confluence の更新など、他の人に見える文面の承認は、窓口でだけ行う。worker は下書きまでで止まり、自分では送らない。「送っておいて」と頼まれた場合も同じ。
 
 1. worker は、下書きのファイルと送り先を「送信の確認待ち」として報告してくる（`agents-worker` の「外に出す文面」を参照）。
-2. 窓口は、送り先のリンクと下書きのリンクを示し、送ってよいかを AskUserQuestion で聞く。本文の見せ方は上の「承認をもらって実行する」の 1 に従う（`ask-preview-guard.py --check <下書き>` で、preview に全部出るなら preview に載せ、出ないなら `--pages` でページに分けて preview に載せる）。選択肢には、送り先と送り方（`gh pr comment <n> --body-file <下書き>`、MCP のツール名）を書く。
-3. 承認されたら、承認の記録を書き（上の「承認をもらって実行する」の 2）、下書きのファイルの本文を変えずに送る（`gh … --body-file <下書き>`、または MCP の呼び出し）。記録と一致するので確認ダイアログは出ない。出たときは、ユーザーにダイアログで判断してもらう。
-4. 送ろうとして `external-post-guard.py` の文面のチェック（リンクになっていないチケット ID・PR 番号、曜日のない日付など）に止められたときは、ユーザーに聞かず、止めた理由をそのまま付けて、その worker に直しを頼む（`--resume`）。直った下書きは、文面の中身が変わらない形式の直しなら、承認の記録を書き直して送る。ユーザーへの返事には、形式の直しのことは書かず、送ったという結果（5）だけを書く。直しで言っている内容が変わったときは、2 から聞き直す。
-5. 「直す」を選ばれたときやダイアログで断られたときは、どこを直すかを AskUserQuestion で聞き、直しはその worker に `--resume` で頼む。窓口で文面を書き換えない。直った下書きは、もう一度 2 から聞く。
+2. 窓口は、kind `send` の問いを出す（上の「承認をもらって実行する」の 1。送り先、下書きと sha256、`gh … --body-file <下書き>` か MCP の `action`）。ユーザーが窓口で答えると言ったときだけ、送り先のリンクと下書きのリンクを示し、送ってよいかを AskUserQuestion で聞く。本文の見せ方は上の「承認をもらって実行する」の 1 に従う（`ask-preview-guard.py --check <下書き>` で、preview に全部出るなら preview に載せ、出ないなら `--pages` でページに分けて preview に載せる）。選択肢には、送り先と送り方（`gh pr comment <n> --body-file <下書き>`、MCP のツール名）を書く。
+3. lazygtd の答えの `approved` が true なら（AskUserQuestion で承認されたときは、窓口が承認の記録を書いてから）、下書きのファイルの本文を変えずに送る（`gh … --body-file <下書き>`、または MCP の呼び出し）。記録と一致するので確認ダイアログは出ない。出たときは、ユーザーにダイアログで判断してもらう。
+4. 送ろうとして `external-post-guard.py` の文面のチェック（リンクになっていないチケット ID・PR 番号、曜日のない日付など）に止められたときは、ユーザーに聞かず、止めた理由をそのまま付けて、その worker に直しを頼む（`--resume`）。直った下書きは、形式だけの直しでも、2 から聞き直す（記録は下書きの sha256 と結びついていて、窓口は lazygtd の承認の記録を書き直さない）。問いの `body` に「形式の直し（リンク・曜日）だけです」と書き、差分（`<下書き>.diff`）のパスを添える。
+5. TUI で直しを頼まれたとき（send の `t` の文）は、その文をそのまま worker に `--resume` で頼む。ダイアログで断られたときは、どこを直すかを lazygtd の desk の問いか AskUserQuestion で聞き、直しはその worker に `--resume` で頼む。窓口で文面を書き換えない。直った下書きは、もう一度 2 から聞く。
 6. 送ったら、送った先のリンク（Slack の permalink、コメントの URL）を 1 行で返す。
 
 窓口が実行してよい送信はこの手順のものだけ。下書きを作る、直す、調べる作業は worker に任せる。

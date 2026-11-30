@@ -177,9 +177,13 @@ class EventsTest(unittest.TestCase):
         self.add_question(4, answered=True, option=1, run_id=9)
         self.add_question(5, answered=False)
         lines = self.poll(fake)
-        self.assertEqual(len(lines), 1)
+        self.assertEqual(len(lines), 2)
         self.assertIn("問いがあります: #2。", lines[0])
         self.assertIn("lazygtd_events.py answer", lines[0])
+        # 承認の問いは別の行で知らせる
+        self.assertIn("承認の問いに答えがありました: #3。", lines[1])
+        self.assertIn("`approved` が true のときだけ", lines[1])
+        self.assertEqual(self.poll(fake), [])
 
     def test_read_answer(self):
         self.add_question(2, answered=True, option=2)
@@ -189,13 +193,62 @@ class EventsTest(unittest.TestCase):
         self.assertIsNone(got["choice"])
         self.assertEqual(got["text"], "C にしてほしい")
 
-    def test_read_answer_refuses_approvals_and_open_questions(self):
-        self.add_question(3, kind="approval", answered=True, option=1)
+    def test_read_answer_refuses_permissions_and_open_questions(self):
+        self.add_question(3, kind="permission", answered=True, option=1)
         self.add_question(5)
         self.add_question(7, answered=True, option=1, hidden=1)
         for qid in (3, 5, 7, 99):
             with self.assertRaises(LookupError):
                 ev.read_answer(self.db, qid)
+
+    def write_record(self, question, source="lazygtd", expires=None):
+        d = Path(self.tmp.name) / "approvals"
+        d.mkdir(exist_ok=True)
+        rec = {"id": f"r{question}", "kind": "bash", "command": "git push", "question": question,
+               "source": source, "expires_at": expires if expires is not None else 4102444800}
+        (d / f"r{question}-{source}.json").write_text(json.dumps(rec))
+        return rec
+
+    def test_an_approval_is_approved_only_with_its_record(self):
+        with mock.patch.dict(os.environ, {"AGENT_APPROVALS_DIR": str(Path(self.tmp.name) / "approvals")}):
+            self.add_question(3, kind="approval", answered=True, option=1)
+            got = ev.read_answer(self.db, 3)
+            self.assertFalse(got["approved"])
+            self.assertIn("承認の記録が無い", got["reason"])
+            # 窓口の approvals.py add の記録（source の無いもの）や、切れた記録は数えない
+            self.write_record(3, source="orchestrator")
+            self.write_record(3, source="lazygtd", expires=1)
+            self.assertFalse(ev.read_answer(self.db, 3)["approved"])
+            rec = self.write_record(3)
+            got = ev.read_answer(self.db, 3)
+            self.assertTrue(got["approved"])
+            self.assertEqual(got["record"]["id"], rec["id"])
+            # 見送ったもの・直しを頼んだものは承認ではない
+            self.add_question(4, kind="send", answered=True, option=2)
+            self.add_question(5, kind="send", answered=True, text="短くして")
+            self.write_record(4)
+            self.assertFalse(ev.read_answer(self.db, 4)["approved"])
+            got = ev.read_answer(self.db, 5)
+            self.assertFalse(got["approved"])
+            self.assertEqual(got["text"], "短くして")
+
+    def test_answers_to_approvals_before_the_upgrade_are_not_told(self):
+        fake = FakeLazygtd([])
+        self.poll(fake)
+        self.add_question(3, kind="approval", answered=True, option=1)
+        old = json.loads(self.state.read_text())
+        del old["approvals"]
+        self.state.write_text(json.dumps(old))
+        self.assertEqual(self.poll(fake), [])
+        self.add_question(4, kind="send", answered=True, option=2)
+        self.assertIn("#4。", self.poll(fake)[0])
+
+    def test_record_does_not_approve(self):
+        fake = FakeLazygtd([])
+        fake.answer_code = (1, "", "lazygtd: 承認は TUI で答えてください（CLI からは 2: 見送るだけを書けます）")
+        code, message = ev.record(fake, 3, 1, None, self.state)
+        self.assertEqual(code, 1)
+        self.assertIn("TUI でだけ", message)
 
     def test_record_marks_the_answer_told(self):
         fake = FakeLazygtd([])

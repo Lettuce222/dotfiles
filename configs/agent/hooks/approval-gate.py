@@ -11,8 +11,11 @@ through once the user approved it there (approvals.py).
     - a one-shot record for this session matches the call -> allow, consume it
     - the session is a worker -> deny, and tell the worker to report the call
       as 「要判断」 to the orchestrator and rerun it unchanged once approved
-    - otherwise (the orchestrator, sessions outside the orchestrator) -> no
-      decision, the dialog shows as before
+    - the session is the orchestrator running in the background (kind
+      background) -> deny, and tell it to put the call to the user as a lazygtd
+      approval question: nobody answers a dialog of a background session
+    - otherwise (the orchestrator in a terminal, sessions outside the
+      orchestrator) -> no decision, the dialog shows as before
 
   Both modes let the lazygtd calls of lazygtd_fast_lane.py through without a
   record (`git push origin <ref>:main` in a lazygtd checkout,
@@ -27,6 +30,13 @@ through once the user approved it there (approvals.py).
       `question-reason`, `lazygtd_events.py record`) -> deny. The user answers
       in the lazygtd TUI, or the orchestrator writes the answer it asked for;
       a worker that answers its own question would skip the user.
+    - any session that would run lazygtd-approval.py (the hook the lazygtd TUI
+      calls with an approval) -> deny. It refuses callers other than the TUI
+      anyway; this stops the attempt early.
+    - a session other than the orchestrator that would register a lazygtd
+      question of kind approval or send (`lazygtd question-import FILE`, the
+      kind read from FILE) -> deny. Approvals are put to the user by the
+      orchestrator.
     - a one-shot record for this session matches the call -> allow, consume
       it. This covers calls that get no dialog but would be refused, such as
       auto mode classifier blocks. gh writes and MCP calls with prose are left
@@ -41,6 +51,7 @@ import importlib.util
 import json
 import os
 import re
+import shlex
 import sys
 from pathlib import Path
 
@@ -59,6 +70,13 @@ ANSWER_WRITE = re.compile(
     r"\blazygtd\b(?:(?![;&|\n]).)*(?:\bquestions\s+['\"]?\d|\bquestion-reply\b|\bquestion-reason\b)"
     r"|lazygtd_events\.py\b(?:(?![;&|\n]).)*\brecord\b"
 )
+# Running the TUI's approval hook: a command segment that starts with it, or with
+# an interpreter, exec or env in front of it. Reading or committing the file passes.
+RUNS_APPROVAL_HOOK = re.compile(
+    r"(?:^|[;&|\n(`]|\$\()\s*(?:(?:env|exec|command|nohup|\w+=\S*)\s+)*"
+    r"(?:\S*python3?(?:\.\d+)?\s+(?:-\S+\s+)*)?\S*lazygtd-approval\.py(?=\s|$|[;&|)<>])"
+)
+APPROVAL_KINDS = {"approval", "send"}
 EDIT_TOOLS = {"Write", "Edit", "MultiEdit", "NotebookEdit"}
 SHOWN_LIMIT = 300
 
@@ -116,6 +134,57 @@ def writes_answers(tool_name, tool_input):
     return False
 
 
+def runs_approval_hook(tool_name, tool_input):
+    return tool_name == "Bash" and bool(RUNS_APPROVAL_HOOK.search(tool_input.get("command") or ""))
+
+
+def imported_kinds(command, cwd=None):
+    """Kinds of the question files `lazygtd question-import FILE` would register."""
+    try:
+        words = shlex.split(command)
+    except ValueError:
+        return set()
+    kinds = set()
+    for i, word in enumerate(words[:-1]):
+        if word != "question-import":
+            continue
+        path = Path(words[i + 1]).expanduser()
+        if not path.is_absolute() and cwd:
+            path = Path(cwd) / path
+        try:
+            data = json.loads(path.read_text())
+        except (OSError, ValueError):
+            continue
+        if isinstance(data, dict):
+            kinds.add(data.get("kind"))
+    return kinds
+
+
+def imports_approval(tool_name, tool_input, cwd=None):
+    if tool_name != "Bash":
+        return False
+    command = tool_input.get("command") or ""
+    if "question-import" not in command:
+        return False
+    return bool(imported_kinds(command, cwd) & APPROVAL_KINDS)
+
+
+def is_background_orchestrator(entry):
+    return approvals.is_orchestrator(entry) and entry.get("kind") == "background"
+
+
+def orchestrator_guidance(tool_name, tool_input, why):
+    lines = [
+        "background の窓口では確認ダイアログに答える人がいないので、この操作を止めました。",
+        f"止めた操作: {shown(tool_name, tool_input)}",
+        "承認が要るなら、窓口のスキルの「承認をもらって実行する」のとおり lazygtd に承認の問いを出し、"
+        "TUI の承認で書かれた記録を確かめてから、同じ呼び出しを 1 文字も変えずにやり直してください。",
+    ]
+    if why:
+        lines.append(f"（{why}）")
+    return "\n".join(lines)
+
+
 def shown(tool_name, tool_input):
     if tool_name == "Bash":
         text = tool_input.get("command") or ""
@@ -170,6 +239,11 @@ def on_permission(data):
             "PermissionRequest",
             {"decision": {"behavior": "deny", "message": worker_guidance(tool_name, tool_input, why)}},
         )
+    elif is_background_orchestrator(entry):
+        emit(
+            "PermissionRequest",
+            {"decision": {"behavior": "deny", "message": orchestrator_guidance(tool_name, tool_input, why)}},
+        )
     return 0
 
 
@@ -196,6 +270,30 @@ def on_pre(data):
                 "permissionDecision": "deny",
                 "permissionDecisionReason": "lazygtd の問いに答えられるのは、人（lazygtd の TUI）と窓口（orchestrator）だけです。"
                 "答えが要るときは、窓口に報告して待ってください。",
+            },
+        )
+        return 0
+
+    if runs_approval_hook(tool_name, tool_input):
+        emit(
+            "PreToolUse",
+            {
+                "permissionDecision": "deny",
+                "permissionDecisionReason": "lazygtd-approval.py は、lazygtd の TUI でユーザーが承認したときに TUI が呼ぶものです。"
+                "エージェントからは実行しません。承認が要るときは、窓口に報告して待ってください。",
+            },
+        )
+        return 0
+
+    if imports_approval(tool_name, tool_input, data.get("cwd")) and not approvals.is_orchestrator(
+        approvals.session_entry(session_id)
+    ):
+        emit(
+            "PreToolUse",
+            {
+                "permissionDecision": "deny",
+                "permissionDecisionReason": "承認と送信の確認の問い（kind approval・send）を lazygtd に出すのは窓口（orchestrator）だけです。"
+                "「要判断」か「送信の確認待ち」として窓口に報告してください。",
             },
         )
         return 0

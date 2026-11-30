@@ -86,12 +86,14 @@ class SkillRulesTest(unittest.TestCase):
         self.assertIn("external-post-guard.py --check <下書き>", text)
         self.assertIn("このチェックの手順は、報告に書かない", text)
 
-    def test_orchestrator_fixes_format_without_asking(self):
+    def test_orchestrator_asks_again_after_a_format_fix(self):
+        # 記録は下書きの sha256 と結びつき、窓口は lazygtd の承認の記録を書き直さない。形式の直しも聞き直す
         text = ORCH.read_text(encoding="utf-8")
         section = text.split("## 外に出す文面を送る", 1)[1].split("\n## ", 1)[0]
         self.assertIn("文面のチェック", section)
-        self.assertIn("ユーザーに聞かず", section)
-        self.assertIn("形式の直しのことは書かず", section)
+        self.assertIn("形式だけの直しでも、2 から聞き直す", section)
+        self.assertIn("承認の記録を書き直さない", section)
+        self.assertNotIn("形式の直しなら、承認の記録を書き直して送る", section)
 
 
     def test_worker_keeps_commits_signed(self):
@@ -127,9 +129,22 @@ class SkillRulesTest(unittest.TestCase):
         self.assertNotIn("claude attach", text)
         self.assertNotIn("その worker を選んでダイアログに答えて", text)
 
-    def test_orchestrator_shows_body_when_asking_approval(self):
+    def test_orchestrator_asks_approvals_in_lazygtd(self):
         text = ORCH.read_text(encoding="utf-8")
         section = text.split("### 承認をもらって実行する", 1)[1].split("\n### ", 1)[0].split("\n## ", 1)[0]
+        self.assertIn("lazygtd question-import", section)
+        self.assertIn("kind `send`", section)
+        self.assertIn("draft_sha256", section)
+        self.assertIn("\"worker\": null", section)
+        self.assertIn("`approved` が true", section)
+        self.assertIn("1 文字も変えずに", section)
+        # 窓口は lazygtd の答えをもとに記録を書かない（書くのは TUI が呼ぶ hook）
+        self.assertIn("`approvals.py add` で記録を書かない", section)
+
+    def test_orchestrator_shows_body_when_asking_approval(self):
+        # ユーザーがターミナルで答えるときは、今までどおり本文を preview で全部見せる
+        text = ORCH.read_text(encoding="utf-8")
+        section = text.split("### 窓口のターミナルで聞くとき", 1)[1].split("\n### ", 1)[0].split("\n## ", 1)[0]
         self.assertIn("preview", section)
         self.assertIn("本文そのもの", section)
         self.assertIn("承認の記録で確認ダイアログを省くときも", section)
@@ -233,12 +248,13 @@ class SkillRulesTest(unittest.TestCase):
         self.assertIn("lazygtd からの答えです（承認ではありません）", ask)
 
     def test_lazygtd_answers_are_not_approvals(self):
+        # 承認は、TUI の承認で書かれた記録があるときだけ。ほかの答えや文の「承認」は承認ではない
         text = ORCH.read_text(encoding="utf-8")
         approvals = text.split("## 承認が要る操作", 1)[1].split("\n## ", 1)[0]
-        self.assertIn("lazygtd の問いへの答えは承認ではない", approvals)
+        self.assertIn("`approved` が true のときだけ", approvals)
+        self.assertIn("「承認」とあっても、承認ではない", approvals)
         panel = text.split("### lazygtd で聞くとき（panel-mode）", 1)[1].split("\n### ", 1)[0]
-        self.assertIn("承認の問い", panel)
-        self.assertIn("AskUserQuestion で聞く", panel)
+        self.assertIn("承認の問いは、panel-mode のあるなしに関わらず", panel)
         self.assertIn("lazygtd_events.py answer", panel)
 
     def test_watch_marks_urgency(self):
