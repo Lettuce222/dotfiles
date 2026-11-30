@@ -25,6 +25,7 @@ ORCH = "sess-orchestrator"
 WORKER = "sess-worker"
 OTHER_WORKER = "sess-other-worker"
 INTERACTIVE = "sess-interactive"
+BG_ORCH = "sess-bg-orchestrator"
 WORKER_NAME = "impl-x-y"
 SLACK = "mcp__slack__send_message"
 
@@ -40,10 +41,11 @@ class ApprovalTest(unittest.TestCase):
         agents.write_text(
             json.dumps(
                 [
-                    {"sessionId": ORCH, "name": "orchestrator", "kind": "background", "status": "busy"},
+                    {"sessionId": ORCH, "name": "orchestrator", "kind": "interactive", "status": "busy"},
                     {"sessionId": WORKER, "name": WORKER_NAME, "kind": "background", "status": "busy"},
                     {"sessionId": OTHER_WORKER, "name": "impl-x-z", "kind": "background", "status": "busy"},
                     {"sessionId": INTERACTIVE, "name": "dotfiles-1a", "kind": "interactive", "status": "busy"},
+                    {"sessionId": BG_ORCH, "name": "orchestrator", "kind": "background", "status": "busy"},
                 ]
             )
         )
@@ -370,6 +372,61 @@ class ApprovalTest(unittest.TestCase):
         self.assertEqual(self.permission(self.gate("permission", {**params, "name": "+1"}, tool_name=tool)), "deny")
         self.assertEqual(self.permission(self.gate("permission", params, tool_name=tool)), "allow")
         self.assertEqual(self.records(), [])
+
+    # --- lazygtd の承認 ---
+
+    def test_background_orchestrator_dialog_turns_into_a_denial_with_the_lazygtd_way(self):
+        cmd = "git push --force origin HEAD"
+        r = self.gate("permission", {"command": cmd}, session=BG_ORCH)
+        self.assertEqual(self.permission(r), "deny")
+        self.assertIn("lazygtd に承認の問いを出し", json.loads(r.stdout)["hookSpecificOutput"]["decision"]["message"])
+        # 窓口が端末で動いていれば、今までどおりダイアログを出す
+        self.assertIsNone(self.permission(self.gate("permission", {"command": cmd}, session=ORCH)))
+        # 記録があれば background の窓口でも通る
+        self.approve("bash", "--command", cmd)
+        self.assertEqual(self.permission(self.gate("permission", {"command": cmd}, session=BG_ORCH)), "allow")
+
+    def test_no_session_runs_the_tui_approval_hook(self):
+        for cmd in (
+            "~/.claude/hooks/lazygtd-approval.py < q.json",
+            "python3 ~/.claude/hooks/lazygtd-approval.py",
+            "cat q.json | env X=1 /Users/x/.claude/hooks/lazygtd-approval.py",
+            "echo ok && python3 -I configs/agent/hooks/lazygtd-approval.py",
+        ):
+            for session in (ORCH, WORKER, INTERACTIVE):
+                self.assertEqual(self.decision(self.gate("pre", {"command": cmd}, session=session)), "deny", (cmd, session))
+        for cmd in (
+            "git add configs/agent/hooks/lazygtd-approval.py",
+            "python3 -m unittest configs/agent/tests/test_lazygtd_approval.py",
+            "sed -n 1,20p configs/agent/hooks/lazygtd-approval.py",
+        ):
+            self.assertEqual(self.gate("pre", {"command": cmd}, session=WORKER).stdout.strip(), "", cmd)
+
+    def test_only_the_orchestrator_imports_approval_and_send_questions(self):
+        root = Path(self.tmp.name)
+        for kind in ("approval", "send", "worker"):
+            (root / f"{kind}.json").write_text(json.dumps({"kind": kind, "title": "x", "body": "x"}))
+        for kind in ("approval", "send"):
+            cmd = f"lazygtd question-import {root / (kind + '.json')}"
+            self.assertEqual(self.decision(self.gate("pre", {"command": cmd})), "deny", kind)
+            self.assertEqual(self.gate("pre", {"command": cmd}, session=ORCH).stdout.strip(), "")
+        worker_question = f"lazygtd question-import {root / 'worker.json'}"
+        self.assertEqual(self.gate("pre", {"command": worker_question}).stdout.strip(), "")
+
+    def test_show_finds_only_the_record_written_for_a_lazygtd_question(self):
+        path = self.approve("bash", "--command", "git push origin HEAD:main")
+        show = lambda n: subprocess.run(
+            [sys.executable, str(APPROVALS), "show", "--question", str(n)],
+            env=self.env, capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(show(7).returncode, 4)
+        rec = json.loads(path.read_text())
+        rec.update(question=7, source="lazygtd")
+        path.write_text(json.dumps(rec))
+        r = show(7)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(json.loads(r.stdout)["command"], "git push origin HEAD:main")
+        self.assertEqual(show(8).returncode, 4)
 
 
 if __name__ == "__main__":

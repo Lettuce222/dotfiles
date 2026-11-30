@@ -36,7 +36,7 @@ class AgentUiGuardTest(unittest.TestCase):
         agents.write_text(
             json.dumps(
                 [
-                    {"sessionId": ORCH, "name": "orchestrator", "kind": "background", "status": "busy"},
+                    {"sessionId": ORCH, "name": "orchestrator", "kind": "interactive", "status": "busy"},
                     {"sessionId": WORKER, "name": WORKER_NAME, "kind": "background", "status": "busy"},
                 ]
             )

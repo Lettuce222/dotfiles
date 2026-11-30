@@ -75,10 +75,10 @@ hook scriptの配置（`configs/agent/hooks/`）と発火設定（`configs/claud
 
 ### 承認の記録
 
-窓口（`orchestrator`）でユーザーがAskUserQuestionで承認した操作は、確認ダイアログをもう一度出さずに通す。窓口が承認の直後に`approvals.py`で記録を書き、`external-post-guard.py`と`approval-gate.py`が記録と一致する呼び出しにだけ`allow`を返す。workerが実行する操作も、窓口がworker用の記録を書いて通す（下の「workerの確認ダイアログを窓口に回す」を参照）。
+ユーザーが承認した操作は、確認ダイアログをもう一度出さずに通す。承認はふつうlazygtdのTUIでもらい、TUIが呼ぶ`lazygtd-approval.py`が記録を書く（下の「lazygtdのTUIで承認する」）。ユーザーが窓口のターミナルで答えると言ったときは、窓口がAskUserQuestionで聞き、承認の直後に`approvals.py`で記録を書く。`external-post-guard.py`と`approval-gate.py`が記録と一致する呼び出しにだけ`allow`を返す。workerが実行する操作も、窓口がworker用の記録を書いて通す（下の「workerの確認ダイアログを窓口に回す」を参照）。
 
 - 置き場所: `~/hub/state/approvals/<id>.json`（`AGENT_APPROVALS_DIR`か`AGENT_ORCHESTRATOR_HOME`で変わる）。1操作1件
-- 書き方: `python3 ~/.claude/hooks/approvals.py add bash [--worker <worker名>] --command '<コマンド>'`、MCPは`add mcp --tool <ツール名> --params '<本文以外の引数のJSON>' --body-file <下書き> --body-key <本文のkey>`。`list`で今ある記録を出す
+- 書き方: `python3 ~/.claude/hooks/approvals.py add bash [--worker <worker名>] --command '<コマンド>'`、MCPは`add mcp --tool <ツール名> --params '<本文以外の引数のJSON>' --body-file <下書き> --body-key <本文のkey>`。`list`で今ある記録を出す。`show --question <ID>`で、lazygtdの問いのために`lazygtd-approval.py`が書いた記録を出す（無ければexit 4）
 - Bashはコマンドの文字列全体（前後の空白を除く）が一致したときだけ通す。`--body-file`、`-F key=@file`、`--input`で読むファイルは、記録したときのsha256と同じであることも確かめる
 - MCPはツール名、本文以外のtop-levelの引数（過不足なく）、本文のsha256（前後の空白を除く）が一致したときだけ通す
 - 記録は30分（`--ttl`）で切れ、1回使うと消える。切れた記録はhookが見つけたときに消す
@@ -96,10 +96,13 @@ worker（`claude --bg`で起動したbackgroundのセッション）の画面は
 - `approval-gate.py permission`: Claude Codeの`PermissionRequest`（全tool）で動く。このeventはダイアログを出す直前にだけ発火するので、hookの`ask`、`permissions.ask`、auto modeがブロックを重ねて確認に戻ったときなど、ダイアログの出どころによらず同じに扱える
   - そのセッション向けの承認の記録と一致すれば`allow`を返し、記録を消す
   - worker（`claude agents --json`で`kind`が`background`、名前が窓口でないもの）なら`deny`を返す。`message`に、止めた操作と、「要判断」で窓口に報告して止まり、承認が届いたら同じコマンドを変えずに実行し直すことを書く
-  - 窓口や、窓口と関係ない対話のセッション、`claude agents --json`で引けないセッションでは何も返さず、今までどおりダイアログを出す
+  - backgroundで動く窓口（名前が`orchestrator`で`kind`が`background`）でも`deny`を返す。誰もダイアログに答えないため。`message`に、lazygtdに承認の問いを出し、記録を確かめてからやり直すことを書く
+  - 端末で動く窓口や、窓口と関係ない対話のセッション、`claude agents --json`で引けないセッションでは何も返さず、今までどおりダイアログを出す
 - `approval-gate.py pre`: `PreToolUse`（`Bash`、`Write`・`Edit`などの編集、全MCP tool）で動く
   - 窓口以外のセッションが承認の記録を書く呼び出しをdenyする（上の「承認の記録」を参照）
   - 窓口以外のセッションがlazygtdの問いに答える呼び出し（`lazygtd questions <ID> <番号>`、`question-reply`、`question-reason`、`lazygtd_events.py record`）をdenyする。答えるのは人（lazygtdのTUI）か、AskUserQuestionで聞いた窓口だけ。workerが自分の問いに答えると、ユーザーを飛ばすことになるため。問いの一覧（`lazygtd questions`）、登録（`question-import`）、答えを読む`lazygtd_events.py answer`は止めない
+  - どのセッションでも、`lazygtd-approval.py`を実行するBash（コマンドの頭か、`python3`・`env`などのあとにそのファイルがあるもの）をdenyする。読む・コミットするだけのコマンドは止めない
+  - 窓口以外のセッションが、kind `approval`・`send`の問いを`lazygtd question-import <ファイル>`で出すのをdenyする（ファイルのJSONの`kind`を読む）
   - そのセッション向けの記録と一致すれば`allow`を返して記録を消す。ダイアログを経ずに断られる操作（auto modeの分類器のブロック）を、承認のあとに通すため。ghの書き込みと本文を持つMCPの呼び出しは`external-post-guard.py`が記録を使うので、ここでは触らない（2つのhookで同じ記録を取り合わないように）
   - 記録が1件も無く、記録を書く呼び出しでもなければ、`claude agents --json`を呼ばずにすぐ終わる
 - 流れ: workerが止められる → 「要判断」でコマンドの全文と目的を窓口に報告 → 窓口がAskUserQuestionで聞く → 承認されたら`approvals.py add … --worker <worker名>`で記録を書き、workerに実行し直すよう返す → workerが同じコマンドを実行し、記録と一致する1回だけ通る
@@ -108,11 +111,28 @@ worker（`claude --bg`で起動したbackgroundのセッション）の画面は
 
 `settings.json`からは`python3`で呼ぶ。テストは`python3 -m unittest configs/agent/tests/test_approvals.py`。
 
+### lazygtdのTUIで承認する
+
+承認（外に出す文面の送信、workerの承認の要る実行、窓口の承認の要る操作）は、lazygtdのTUIで問いを読んで答えるだけで済む。
+
+- 窓口がkind `approval`（実行）か`send`（送信）の問いを出す。問いには、コマンドの全文（`command`）、送る下書き（`draft_path`と`draft_sha256`）、送り先（`destination`）、`action`（`{"type": "bash"|"mcp", "worker": <worker名かnull>}`、MCPなら`tool`・`params`・`body_key`）を書く。lazygtdは`action`を解かず、そのまま見せて渡す
+- lazygtdのTUIは、これらをMarkdownを通さずにそのまま出し（見えない文字は`⟨U+200B⟩`の形）、最後まで読まないと承認させない。承認すると、`--on-approval`のhook（`configs/fish/functions/lazygtd.fish`がTUIのときだけ足す）を、問いのJSONを標準入力にして呼ぶ。hookが0で終わったときだけ答えを残し、ほかは問いを開いたままにして、hookの理由を出す
+- `lazygtd-approval.py`は、次のすべてを確かめてから、問いの中身から記録を1件書く（`question`に問いのID、`source: "lazygtd"`）
+  - tokenのファイル（`LAZYGTD_APPROVAL_TOKEN_FILE`）の中身が、JSONの`token`と同じ
+  - 親が`~/.local/bin/lazygtd`の実体で、その親がシェル（fish・zsh・bash・sh）。`script`やpythonなどのptyの中で動かしたlazygtdは断る
+  - 祖先にClaude Code（`claude`、`…/claude/versions/…`、npmの`claude-code`）が無く、`/usr/bin/login`（Orcaの端末）か、いつものtmuxのサーバー（`-L`・`-S`なし）がある
+  - 下書きがあれば、今の中身のsha256が問いのものと同じ。Bashのコマンドが読む本文のファイル（`--body-file`など）は、問いの下書きだけ。MCPの本文は下書きの中身
+  - `action.worker`が`claude agents --json --all`にあるworker
+- 窓口は`lazygtd_events.py`の知らせ（「承認の問いに答えがありました」）を受け、`lazygtd_events.py answer <ID>`の`approved`がtrue（選択肢1で、その問いの記録がある）のときだけ、記録のとおりに実行する（workerの操作なら、workerに実行し直させる）
+- lazygtdのCLIからは承認できない（`questions ID 1`は承認・送信の確認の問いには断られる）。答えを書けても、記録はTUIのhookでしか書かれない
+- 守れる範囲は`approvals.py`と同じ。CLIで答える、hookを直接呼ぶ、TUIをptyの中で動かす、端末に文字を打つ（`agent-ui-guard.py`が止める）といった、うっかりと素直な試みは止める。同じユーザーのプロセスは記録のファイルを直接書けるので、悪意のあるプロセスは防げない
+- テストは`python3 -m unittest configs/agent/tests/test_lazygtd_approval.py`
+
 ### 窓口の確認ダイアログ
 
 窓口の確認ダイアログ（auto modeが決められなかったBashなど）は、窓口のターミナルで答える。前はOrcaのHub (local)のパネルにカードとして出して答えられるようにしていた（`--panel`）が、Hub (local)を消したので外した（2026年11月30日）。
 
-lazygtdにも、外のhookが期限付きの許可の問いを書いて答えを待つ口（`lazygtd question-wait`、kind `permission`）がある。まだ使わない。lazygtdの許可の問いはCLI（`lazygtd questions <ID> <番号>`）からも答えられ、TUIで人が押したことをhookの側で確かめられないため。workerが答えると、窓口の呼び出しを通せてしまう。TUIで答えたことを確かめる口（承認の`on_approval`と同じtokenのようなもの）がlazygtdに入ったら、改めて決める。
+lazygtdにも、外のhookが期限付きの許可の問いを書いて答えを待つ口（`lazygtd question-wait`、kind `permission`）がある。使わない。lazygtdの許可の問いはCLI（`lazygtd questions <ID> <番号>`）からも答えられ、TUIで人が押したことをhookの側で確かめられないため。承認は、ダイアログを待たせる形ではなく、上の「lazygtdのTUIで承認する」の問いと記録で通す。backgroundで動く窓口のダイアログは、`approval-gate.py`がその流れに回す。
 
 ### tmuxのサーバーを守る
 
