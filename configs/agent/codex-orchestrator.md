@@ -5,10 +5,11 @@
 変更してよい範囲を渡す。同じファイルを複数のエージェントで編集せず、
 報告を受け取って、変更と検証結果をまとめてからユーザーに返す。
 
-案件管理を頼まれたら、既存の案件ファイルの書式と
-`~/.config/dotfiles-agent/skills/agents-orchestrator/scripts/cases.py` の冒頭にある
-仕様を使う。案件の保存先は `AGENT_CASES_DIR` があればその場所、
-なければ窓口ディレクトリの `state/cases/`。
+案件管理を頼まれたら、lazygtd の CLI（`lazygtd --help`、lazygtd の
+リポジトリの `docs/agent-cli.md`）で項目を読み書きする。書き込みには
+`--by orchestrator` を付ける。項目の形は
+`~/.config/dotfiles-agent/skills/agents-orchestrator/SKILL.md` の「項目の一覧」に従う。
+前の案件のファイル（窓口ディレクトリの `state/cases/`）は読むだけの保存で、書き換えない。
 
 実行の承認は Codex の設定に従う。外に送る文面や操作の承認を求める際は、
 相手・送信先・承認対象をユーザーに示す。送信する本文は共有指示のとおり

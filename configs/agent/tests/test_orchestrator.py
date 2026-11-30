@@ -169,13 +169,13 @@ class SkillRulesTest(unittest.TestCase):
         section = text.split("## 片付け", 1)[1].split("\n## ", 1)[0]
         self.assertIn("ユーザーに聞かず、提案もせずに", section)
         self.assertIn("方針が変わって", section)
-        self.assertIn("案件に移す", section)
+        self.assertIn("項目に移す", section)
         self.assertIn("`git worktree remove --force` は使わない", section)
         self.assertNotIn("AskUserQuestion", section)
         proposal = text.split("## 次の行動を提案する", 1)[1].split("\n## ", 1)[0]
         self.assertNotIn("送信、片付け）", proposal)
         resume = text.split("## 続きを頼む", 1)[1].split("\n## ", 1)[0]
-        self.assertIn("新しい worker を起こして案件の資料から始める", resume)
+        self.assertIn("新しい worker を起こして項目の資料から始める", resume)
         self.assertIn("`--resume` は、短い続きに限る", resume)
         self.assertNotIn("新しく起動せずに `--resume`", text)
 
@@ -210,9 +210,36 @@ class SkillRulesTest(unittest.TestCase):
         self.assertIn("### すぐに伝えるもの", batch)
         self.assertIn("期日がその日", batch)
         self.assertIn("「どうなった？」", batch)
-        self.assertIn("未報告", batch)
+        self.assertIn("unread_reply", batch)
+        self.assertIn("lazygtd reply", batch)
         self.assertNotIn("short session", text)
         self.assertNotIn("報告を受けて状況が変わったとき", text)
+
+    def test_skills_use_lazygtd_instead_of_the_hub_scripts(self):
+        # 項目は lazygtd に移した。消した仕組み（gtd.py の書き込み、cases.py、asks.py、Hub (local) のデスク）を
+        # 決まりに戻さない
+        for path in (ORCH, WORKER, SKILLS / "agents-watch" / "SKILL.md"):
+            text = path.read_text(encoding="utf-8")
+            for old in ("gtd.py", "cases.py", "asks.py", "Hub (local)", "デスク", "Hub の知らせ", "パネル:"):
+                self.assertNotIn(old, text, (path.name, old))
+        orch = ORCH.read_text(encoding="utf-8")
+        self.assertIn("lazygtd_events.py wait", orch.split("## 起動したとき", 1)[1].split("\n## ", 1)[0] + orch)
+        self.assertIn("--by orchestrator", orch)
+        self.assertIn("worker: <worker 名>", orch.split("## worker を起動する", 1)[1].split("\n## ", 1)[0])
+        worker = WORKER.read_text(encoding="utf-8")
+        ask = worker.split("### lazygtd にも問いを出す", 1)[1].split("\n## ", 1)[0]
+        self.assertIn("lazygtd question-import", ask)
+        self.assertIn("lazygtd の問い: #<問いの ID>", ask)
+        self.assertIn("lazygtd からの答えです（承認ではありません）", ask)
+
+    def test_lazygtd_answers_are_not_approvals(self):
+        text = ORCH.read_text(encoding="utf-8")
+        approvals = text.split("## 承認が要る操作", 1)[1].split("\n## ", 1)[0]
+        self.assertIn("lazygtd の問いへの答えは承認ではない", approvals)
+        panel = text.split("### lazygtd で聞くとき（panel-mode）", 1)[1].split("\n### ", 1)[0]
+        self.assertIn("承認の問い", panel)
+        self.assertIn("AskUserQuestion で聞く", panel)
+        self.assertIn("lazygtd_events.py answer", panel)
 
     def test_watch_marks_urgency(self):
         text = (SKILLS / "agents-watch" / "SKILL.md").read_text(encoding="utf-8")
