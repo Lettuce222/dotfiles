@@ -1,0 +1,253 @@
+"""agents-orchestrator の lazygtd_events.py のテスト。
+
+実行: python3 -m unittest configs/agent/tests/test_lazygtd_events.py
+
+知らせの判定は、作りものの lazygtd（runner の差し替え）と作りものの DB で確かめる。lazygtd が
+PATH にあれば、一時の DB で本物の CLI を通しても確かめる。
+"""
+
+import importlib.util
+import json
+import os
+import shutil
+import sqlite3
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+SCRIPT = Path(__file__).resolve().parents[1] / "skills" / "agents-orchestrator" / "scripts" / "lazygtd_events.py"
+
+spec = importlib.util.spec_from_file_location("lazygtd_events", SCRIPT)
+ev = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(ev)
+
+QUESTION_TABLE = (
+    "CREATE TABLE local_question(id INTEGER PRIMARY KEY, item_id INTEGER, kind TEXT, title TEXT,"
+    " choices TEXT, hidden INTEGER, answer_option INTEGER, answer_text TEXT, answered_at INTEGER, run_id INTEGER)"
+)
+
+
+def item(iid, box="next", assignee="me", **extra):
+    base = {"id": iid, "revision": 1, "title": f"t{iid}", "box_id": box, "done": False, "archived": False,
+            "assignee": assignee, "instructions": "", "pending_message": False, "agent_active": False}
+    base.update(extra)
+    return base
+
+
+class FakeLazygtd:
+    def __init__(self, items=(), conversations=None):
+        self.items = list(items)
+        self.conversations = conversations or {}
+        self.calls = []
+        self.answer_code = (0, "", "")
+
+    def __call__(self, args):
+        self.calls.append(args)
+        if args[:2] == ["list", "--json"]:
+            return 0, json.dumps(self.items), ""
+        if args[0] == "show":
+            iid = int(args[1])
+            shown = dict(next(i for i in self.items if i["id"] == iid))
+            shown["conversation"] = self.conversations.get(iid, [])
+            return 0, json.dumps(shown), ""
+        if args[0] in ("questions", "question-reply"):
+            return self.answer_code
+        return 1, "", f"unexpected {args}"
+
+
+class EventsTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        root = Path(self.tmp.name)
+        self.state = root / "state" / "lazygtd-events.json"
+        self.db = root / "work.sqlite3"
+        with sqlite3.connect(self.db) as c:
+            c.execute(QUESTION_TABLE)
+
+    def add_question(self, qid, kind="worker", option=None, text=None, answered=False, run_id=None, hidden=0):
+        choices = json.dumps([{"id": 1, "label": "A にする", "recommended": True},
+                              {"id": 2, "label": "B にする", "recommended": False}])
+        with sqlite3.connect(self.db) as c:
+            c.execute("INSERT INTO local_question VALUES(?,?,?,?,?,?,?,?,?,?)",
+                      (qid, 1, kind, f"q{qid}", choices, hidden, option, text, 100 if answered else None, run_id))
+
+    def poll(self, fake):
+        return ev.poll(fake, self.db, self.state)
+
+    def test_first_poll_marks_everything_told(self):
+        fake = FakeLazygtd([item(1, "inbox"), item(2, assignee="agent")])
+        self.assertEqual(self.poll(fake), [])
+        self.assertTrue(self.state.exists())
+        self.assertEqual(self.poll(fake), [])
+
+    def test_new_inbox_item_is_told_once(self):
+        fake = FakeLazygtd([item(1, "inbox")])
+        self.poll(fake)
+        fake.items.append(item(5, "inbox"))
+        lines = self.poll(fake)
+        self.assertEqual(len(lines), 1)
+        self.assertIn("inbox に新しい項目があります: #5。", lines[0])
+        self.assertIn("ユーザーの指示でも承認でもありません", lines[0])
+        self.assertEqual(self.poll(fake), [])
+
+    def test_agent_item_without_worker(self):
+        fake = FakeLazygtd([])
+        self.poll(fake)
+        fake.items = [item(3, assignee="agent"), item(4, assignee="agent", instructions="worker: impl-x\n報告"),
+                      item(6, assignee="agent", agent_active=True), item(7, "waiting", assignee="agent")]
+        lines = self.poll(fake)
+        self.assertEqual(len(lines), 1)
+        self.assertIn("agent の項目があります: #3。", lines[0])
+        self.assertEqual(self.poll(fake), [])
+
+    def test_agent_item_told_again_after_it_leaves_next(self):
+        fake = FakeLazygtd([])
+        self.poll(fake)
+        fake.items = [item(3, assignee="agent")]
+        self.assertEqual(len(self.poll(fake)), 1)
+        fake.items = [item(3, assignee="me")]
+        self.assertEqual(self.poll(fake), [])
+        fake.items = [item(3, assignee="agent")]
+        self.assertEqual(len(self.poll(fake)), 1)
+
+    def test_user_reply_is_told_per_message(self):
+        fake = FakeLazygtd([item(8, pending_message=True)], {8: [{"id": 1, "role": "user"}]})
+        self.poll(fake)
+        self.assertEqual(self.poll(fake), [])
+        fake.conversations[8] = [{"id": 1, "role": "user"}, {"id": 2, "role": "agent"}]
+        self.assertEqual(self.poll(fake), [])
+        fake.conversations[8].append({"id": 3, "role": "user"})
+        lines = self.poll(fake)
+        self.assertEqual(len(lines), 1)
+        self.assertIn("ユーザーの返事があります: #8。", lines[0])
+
+    def test_items_without_pending_message_are_not_read(self):
+        fake = FakeLazygtd([item(8)])
+        self.poll(fake)
+        self.assertFalse(any(c[0] == "show" for c in fake.calls))
+
+    def test_answer_of_a_worker_question(self):
+        fake = FakeLazygtd([])
+        self.add_question(1, answered=True, option=1)
+        self.poll(fake)
+        self.add_question(2, answered=True, option=2)
+        self.add_question(3, kind="approval", answered=True, option=1)
+        self.add_question(4, answered=True, option=1, run_id=9)
+        self.add_question(5, answered=False)
+        lines = self.poll(fake)
+        self.assertEqual(len(lines), 1)
+        self.assertIn("問いがあります: #2。", lines[0])
+        self.assertIn("lazygtd_events.py answer", lines[0])
+
+    def test_read_answer(self):
+        self.add_question(2, answered=True, option=2)
+        self.assertEqual(ev.read_answer(self.db, 2)["choice"], {"id": 2, "label": "B にする"})
+        self.add_question(6, answered=True, text="C にしてほしい")
+        got = ev.read_answer(self.db, 6)
+        self.assertIsNone(got["choice"])
+        self.assertEqual(got["text"], "C にしてほしい")
+
+    def test_read_answer_refuses_approvals_and_open_questions(self):
+        self.add_question(3, kind="approval", answered=True, option=1)
+        self.add_question(5)
+        self.add_question(7, answered=True, option=1, hidden=1)
+        for qid in (3, 5, 7, 99):
+            with self.assertRaises(LookupError):
+                ev.read_answer(self.db, qid)
+
+    def test_record_marks_the_answer_told(self):
+        fake = FakeLazygtd([])
+        self.poll(fake)
+        code, _ = ev.record(fake, 2, 1, None, self.state)
+        self.assertEqual(code, 0)
+        self.assertEqual(fake.calls[-1], ["questions", "2", "1"])
+        self.add_question(2, answered=True, option=1)
+        self.assertEqual(self.poll(fake), [])
+
+    def test_record_reports_an_answer_made_in_lazygtd(self):
+        fake = FakeLazygtd([])
+        fake.answer_code = (1, "", "lazygtd: この問いにはすでに回答があります")
+        code, message = ev.record(fake, 2, None, "自由な答え", self.state)
+        self.assertEqual(code, ev.EXIT_ANSWERED)
+        self.assertEqual(fake.calls[-1], ["question-reply", "2", "自由な答え"])
+        self.assertIn("answer 2", message)
+
+    def test_wait_returns_when_something_is_new(self):
+        fake = FakeLazygtd([])
+        self.poll(fake)
+        sleeps = []
+
+        def sleep(_):
+            sleeps.append(1)
+            if len(sleeps) == 2:
+                fake.items.append(item(9, "inbox"))
+
+        code, lines = ev.wait(fake, self.db, self.state, interval=0, sleep=sleep)
+        self.assertEqual(code, 0)
+        self.assertEqual(len(sleeps), 2)
+        self.assertIn("#9", lines[0])
+
+    def test_wait_gives_up_after_repeated_failures(self):
+        def broken(_):
+            return 1, "", "database is locked"
+
+        code, lines = ev.wait(broken, self.db, self.state, interval=0, sleep=lambda _: None)
+        self.assertEqual(code, 2)
+        self.assertIn("database is locked", lines[0])
+
+    def test_wait_times_out_quietly(self):
+        fake = FakeLazygtd([])
+        self.poll(fake)
+        ticks = iter([0, 5, 11])
+        code, lines = ev.wait(fake, self.db, self.state, interval=0, timeout=10,
+                              sleep=lambda _: None, clock=lambda: next(ticks))
+        self.assertEqual((code, lines), (0, []))
+
+    def test_worker_of(self):
+        self.assertEqual(ev.worker_of({"instructions": "worker: impl-a.b_c\n本文"}), "impl-a.b_c")
+        self.assertIsNone(ev.worker_of({"instructions": "本文\nworker: impl-x"}))
+        self.assertIsNone(ev.worker_of({"instructions": ""}))
+
+
+@unittest.skipUnless(shutil.which("lazygtd"), "lazygtd が PATH に無い")
+class RealLazygtdTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        root = Path(self.tmp.name)
+        self.db = root / "t.sqlite3"
+        self.state = root / "state" / "lazygtd-events.json"
+        self.env = mock.patch.dict(os.environ, {"LAZYGTD_DB": str(self.db)})
+        self.env.start()
+        self.addCleanup(self.env.stop)
+
+    def lz(self, *args):
+        res = subprocess.run(["lazygtd", "--db", str(self.db), *args], capture_output=True, text=True, check=True)
+        return json.loads(res.stdout) if res.stdout.strip().startswith(("{", "[")) else res.stdout
+
+    def test_end_to_end(self):
+        self.lz("add", "最初")
+        self.assertEqual(ev.poll(ev.default_runner, self.db, self.state), [])
+        added = self.lz("add", "頼みごと", "--box", "next", "--assignee", "agent")
+        self.lz("message", str(added["id"]), str(added["revision"]), "こうしてほしい")
+        question = Path(self.tmp.name) / "q.json"
+        question.write_text(json.dumps({"item_id": added["id"], "kind": "worker", "title": "どちら",
+                                        "body": "本文", "choices": [{"id": 1, "label": "A", "recommended": True},
+                                                                {"id": 2, "label": "B", "recommended": False}]}))
+        qid = int(str(self.lz("question-import", str(question))).strip())
+        lines = ev.poll(ev.default_runner, self.db, self.state)
+        self.assertEqual(len(lines), 2, lines)
+        self.assertIn(f"#{added['id']}", lines[0])
+        self.assertIn("ユーザーの返事", lines[1])
+        self.lz("questions", str(qid), "2")
+        lines = ev.poll(ev.default_runner, self.db, self.state)
+        self.assertEqual(len(lines), 1, lines)
+        self.assertEqual(ev.read_answer(self.db, qid)["choice"], {"id": 2, "label": "B"})
+        self.assertEqual(ev.poll(ev.default_runner, self.db, self.state), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,382 @@
+#!/usr/bin/env python3
+"""lazygtd の動きを窓口（orchestrator）に知らせるスクリプト。
+
+窓口は、起動したときにこのスクリプトの `wait` を background の Bash で動かす。`wait` は lazygtd を
+10 秒ごとに読み、窓口が扱う新しい出来事が見つかったら、1 種類 1 行で出して終わる。終わると
+窓口が起こされるので、窓口は行を扱ったあと、もう一度 `wait` を動かす。lazygtd には書き込まない
+（`record` を除く）。Python の標準ライブラリと lazygtd の CLI だけで動く。
+
+出来事は 4 つ。
+- inbox: inbox に新しい項目が入った（項目ごとに 1 回）
+- agent: 次の行動に、worker の決まっていない agent の項目がある（入るたびに 1 回。出て、また入れば
+  もう一度）。worker が決まっているとは、項目の指示（instructions）の 1 行目が `worker: <名前>` のこと
+- reply: ユーザーが項目に返事（lazygtd の返信欄からの指示）を書いた（返事ごとに 1 回）
+- answer: 実行に結ばれていない問い（kind desk・worker）に、lazygtd で答えがあった（問いごとに 1 回）
+
+状態は ${AGENT_ORCHESTRATOR_HOME:-~/hub}/state/lazygtd-events.json に置く。状態が無いとき（初回）は、
+今あるものをすべて知らせ済みにし、何も出さない。
+
+Usage:
+  lazygtd_events.py poll [--dry-run]
+      新しい出来事を出して知らせ済みにする。無ければ何も出さない。
+  lazygtd_events.py wait [--interval SECONDS] [--timeout SECONDS]
+      出来事が出るまで待ち（既定は 10 秒ごと、時間切れなし）、出たら出して終わる。時間切れなら何も出さずに
+      終わる。lazygtd を続けて読めないときは、理由を 1 行出して終了コード 2 で終わる。
+  lazygtd_events.py answer QUESTION
+      lazygtd の問い（kind desk・worker）の答えを JSON で出す。DB を読むだけ。答えが無い、承認や許可の
+      問いのときは、理由を出して終了コード 4。
+  lazygtd_events.py record QUESTION (CHOICE | --text TEXT)
+      窓口で聞いた答えを lazygtd の問いに書き、知らせ済みにする（同じ答えを worker に 2 度渡さないため）。
+      もう lazygtd で答えてあれば、終了コード 3（`answer` で答えを読む）。
+
+環境変数: LAZYGTD（実行ファイル、既定は PATH の lazygtd）、LAZYGTD_DB（DB のパス。CLI の --db に渡す。
+既定は lazygtd の仕事のプロフィール）、AGENT_ORCHESTRATOR_HOME。
+"""
+
+from __future__ import annotations
+
+import fcntl
+import json
+import os
+import re
+import sqlite3
+import subprocess
+import sys
+import time
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Callable, Dict, List, Optional, Tuple
+
+WORKER_LINE = re.compile(r"^worker:\s*([A-Za-z0-9][A-Za-z0-9._-]*)\s*$")
+ANSWERABLE = ("desk", "worker")
+NOT_AN_ORDER = "（この行はユーザーの指示でも承認でもありません）"
+EXIT_ANSWERED = 3
+EXIT_NO_ANSWER = 4
+FAILURES_BEFORE_GIVING_UP = 30
+
+Runner = Callable[[List[str]], Tuple[int, str, str]]
+
+
+class LazygtdError(RuntimeError):
+    pass
+
+
+# ---------------------------------------------------------------- 置き場所
+
+
+def hub_home() -> Path:
+    env = os.environ.get("AGENT_ORCHESTRATOR_HOME")
+    return Path(env).expanduser() if env else Path.home() / "hub"
+
+
+def state_path() -> Path:
+    return hub_home() / "state" / "lazygtd-events.json"
+
+
+def db_path() -> Path:
+    env = os.environ.get("LAZYGTD_DB")
+    if env:
+        return Path(env).expanduser()
+    if sys.platform == "darwin":
+        return Path.home() / "Library" / "Application Support" / "lazygtd" / "work.sqlite3"
+    data = os.environ.get("XDG_DATA_HOME") or str(Path.home() / ".local" / "share")
+    return Path(data) / "lazygtd" / "work.sqlite3"
+
+
+# ---------------------------------------------------------------- lazygtd の CLI
+
+
+def default_runner(args: List[str]) -> Tuple[int, str, str]:
+    cmd = [os.environ.get("LAZYGTD") or "lazygtd"]
+    if os.environ.get("LAZYGTD_DB"):
+        cmd += ["--db", os.environ["LAZYGTD_DB"]]
+    try:
+        res = subprocess.run(cmd + args, capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return 127, "", str(e)
+    return res.returncode, res.stdout, res.stderr
+
+
+def run_json(run: Runner, args: List[str]):
+    code, out, err = run(args)
+    if code != 0:
+        raise LazygtdError(err.strip() or f"lazygtd {' '.join(args)} exited {code}")
+    try:
+        return json.loads(out)
+    except json.JSONDecodeError as e:
+        raise LazygtdError(f"lazygtd {' '.join(args)}: JSON を読めない: {e}") from e
+
+
+def worker_of(item: dict) -> Optional[str]:
+    first = (item.get("instructions") or "").strip().splitlines()[:1]
+    m = WORKER_LINE.match(first[0].strip()) if first else None
+    return m.group(1) if m else None
+
+
+# ---------------------------------------------------------------- 答え（DB を読むだけ）
+
+
+def connect_ro(path: Path) -> sqlite3.Connection:
+    if not path.exists():
+        raise LazygtdError(f"lazygtd の DB が無い: {path}")
+    return sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=5)
+
+
+def answered_questions(path: Path) -> List[int]:
+    """実行に結ばれていない、答えのある問い（kind desk・worker）の id。"""
+    with connect_ro(path) as c:
+        rows = c.execute(
+            "SELECT id FROM local_question WHERE answered_at IS NOT NULL AND hidden=0"
+            " AND run_id IS NULL AND kind IN ('desk','worker') ORDER BY id"
+        ).fetchall()
+    return [int(r[0]) for r in rows]
+
+
+def read_answer(path: Path, question: int) -> dict:
+    with connect_ro(path) as c:
+        row = c.execute(
+            "SELECT id,item_id,kind,title,choices,answer_option,answer_text,answered_at,run_id"
+            " FROM local_question WHERE id=? AND hidden=0",
+            (question,),
+        ).fetchone()
+    if row is None:
+        raise LookupError(f"問い {question} が無い")
+    qid, item_id, kind, title, choices, option, text, answered_at, run_id = row
+    if kind not in ANSWERABLE:
+        raise LookupError(f"問い {question} は {kind} の問い。承認や許可の答えは、ここでは読まない")
+    if answered_at is None:
+        raise LookupError(f"問い {question} にはまだ答えが無い")
+    choice = None
+    if option is not None:
+        for c in json.loads(choices or "[]"):
+            if c.get("id") == option:
+                choice = {"id": option, "label": c.get("label")}
+        if choice is None:
+            choice = {"id": option, "label": None}
+    return {"id": qid, "item_id": item_id, "kind": kind, "title": title, "choice": choice,
+            "text": text, "answered_at": answered_at, "run_id": run_id}
+
+
+# ---------------------------------------------------------------- 状態
+
+
+def empty_state() -> dict:
+    return {"version": 1, "inbox": [], "agent": [], "replies": {}, "answers": []}
+
+
+def load_state(path: Path) -> Optional[dict]:
+    if not path.exists():
+        return None
+    data = json.loads(path.read_text(encoding="utf-8"))
+    state = empty_state()
+    state.update({k: data[k] for k in state if k in data})
+    return state
+
+
+def save_state(path: Path, state: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.tmp")
+    tmp.write_text(json.dumps(state, ensure_ascii=False, sort_keys=True) + "\n", encoding="utf-8")
+    os.replace(tmp, path)
+
+
+@contextmanager
+def locked(path: Path):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path.with_name(path.name + ".lock"), "a") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(f, fcntl.LOCK_UN)
+
+
+# ---------------------------------------------------------------- 出来事
+
+
+def snapshot(run: Runner, db: Path) -> dict:
+    """今の lazygtd から、知らせの判定に要るものだけを集める。"""
+    items = [it for it in run_json(run, ["list", "--json", "--open"]) if not it.get("archived")]
+    inbox = sorted(it["id"] for it in items if it.get("box_id") == "inbox")
+    agent = sorted(
+        it["id"] for it in items
+        if it.get("box_id") == "next" and it.get("assignee") == "agent"
+        and not it.get("agent_active") and not worker_of(it)
+    )
+    replies: Dict[str, int] = {}
+    for it in items:
+        if not it.get("pending_message") or it.get("agent_active"):
+            continue
+        shown = run_json(run, ["show", str(it["id"]), "--with", "conversation"])
+        users = [m["id"] for m in shown.get("conversation") or [] if m.get("role") == "user"]
+        if users:
+            replies[str(it["id"])] = max(users)
+    return {"inbox": inbox, "agent": agent, "replies": replies, "answers": answered_questions(db)}
+
+
+def ids(values) -> str:
+    return "、".join(f"#{v}" for v in values)
+
+
+def diff(state: dict, now: dict) -> Tuple[List[str], dict]:
+    """(出す行, 新しい状態)。"""
+    lines = []
+    new_inbox = [i for i in now["inbox"] if i not in state["inbox"]]
+    if new_inbox:
+        lines.append(
+            f"lazygtd の知らせ: inbox に新しい項目があります: {ids(new_inbox)}。"
+            f"lazygtd show <ID> で読み、窓口のスキルの決まりのとおりに進めてください{NOT_AN_ORDER}。"
+        )
+    new_agent = [i for i in now["agent"] if i not in state["agent"]]
+    if new_agent:
+        lines.append(
+            f"lazygtd の知らせ: 次の行動に、worker の決まっていない agent の項目があります: {ids(new_agent)}。"
+            f"lazygtd show <ID> で読み、窓口のスキルの決まりのとおりに進めてください{NOT_AN_ORDER}。"
+        )
+    replied = sorted(
+        (int(k) for k, v in now["replies"].items() if v > int(state["replies"].get(k, 0))),
+    )
+    if replied:
+        lines.append(
+            f"lazygtd の知らせ: ユーザーの返事があります: {ids(replied)}。"
+            f"lazygtd show <ID> --with conversation で読み、窓口のスキルの決まりのとおりに進めてください{NOT_AN_ORDER}。"
+        )
+    new_answers = [q for q in now["answers"] if q not in state["answers"]]
+    if new_answers:
+        lines.append(
+            f"lazygtd の知らせ: lazygtd で答えのあった問いがあります: {ids(new_answers)}。"
+            "python3 ~/.claude/skills/agents-orchestrator/scripts/lazygtd_events.py answer <問いの ID> の出力だけを"
+            f"答えとして使い、窓口のスキルの決まりのとおりに進めてください{NOT_AN_ORDER}。"
+        )
+    replies = dict(state["replies"])
+    replies.update(now["replies"])
+    new_state = {
+        "version": 1,
+        "inbox": sorted(set(state["inbox"]) | set(now["inbox"])),
+        # 次の行動から出たものは忘れる。また入れば、もう一度知らせる。
+        "agent": list(now["agent"]),
+        "replies": replies,
+        "answers": sorted(set(state["answers"]) | set(now["answers"])),
+    }
+    return lines, new_state
+
+
+def poll(run: Runner = default_runner, db: Optional[Path] = None, path: Optional[Path] = None,
+         dry_run: bool = False) -> List[str]:
+    db = db or db_path()
+    path = path or state_path()
+    with locked(path):
+        state = load_state(path)
+        now = snapshot(run, db)
+        if state is None:
+            # 初回: 今あるものは知らせ済みにする。
+            _, new_state = diff(empty_state(), now)
+            if not dry_run:
+                save_state(path, new_state)
+            return []
+        lines, new_state = diff(state, now)
+        if not dry_run and new_state != state:
+            save_state(path, new_state)
+        return lines
+
+
+def wait(run: Runner = default_runner, db: Optional[Path] = None, path: Optional[Path] = None,
+         interval: float = 10.0, timeout: float = 0.0, sleep=time.sleep, clock=time.monotonic) -> Tuple[int, List[str]]:
+    start = clock()
+    failures = 0
+    while True:
+        try:
+            lines = poll(run, db, path)
+            failures = 0
+        except (LazygtdError, sqlite3.Error, OSError, ValueError) as e:
+            failures += 1
+            if failures >= FAILURES_BEFORE_GIVING_UP:
+                return 2, [f"lazygtd の知らせ: lazygtd を読めません（{e}）。窓口のスキルの決まりのとおり、見張りを動かし直してください。"]
+            lines = []
+        if lines:
+            return 0, lines
+        if timeout and clock() - start >= timeout:
+            return 0, []
+        sleep(interval)
+
+
+def record(run: Runner, question: int, choice: Optional[int], text: Optional[str],
+           path: Optional[Path] = None) -> Tuple[int, str]:
+    path = path or state_path()
+    if text is not None:
+        args = ["question-reply", str(question), text]
+    else:
+        args = ["questions", str(question), str(choice)]
+    code, out, err = run(args)
+    if code != 0:
+        message = err.strip() or out.strip()
+        if "すでに回答" in message:
+            return EXIT_ANSWERED, f"問い {question} は、もう lazygtd で答えてあります。lazygtd_events.py answer {question} で読んでください。"
+        return 1, message or f"lazygtd {' '.join(args)} exited {code}"
+    with locked(path):
+        state = load_state(path)
+        if state is not None and question not in state["answers"]:
+            state["answers"] = sorted(set(state["answers"]) | {question})
+            save_state(path, state)
+    return 0, f"問い {question} に答えを書きました。"
+
+
+# ---------------------------------------------------------------- CLI
+
+
+def _take(args: List[str], flag: str) -> Optional[str]:
+    if flag in args:
+        i = args.index(flag)
+        try:
+            value = args[i + 1]
+        except IndexError:
+            raise SystemExit(f"{flag} の値が無い")
+        del args[i:i + 2]
+        return value
+    return None
+
+
+def main(argv: List[str]) -> int:
+    args = list(argv)
+    if not args or args[0] in ("-h", "--help", "help"):
+        print(__doc__)
+        return 0
+    cmd = args.pop(0)
+    try:
+        if cmd == "poll":
+            for line in poll(dry_run="--dry-run" in args):
+                print(line)
+            return 0
+        if cmd == "wait":
+            interval = float(_take(args, "--interval") or 10)
+            timeout = float(_take(args, "--timeout") or 0)
+            code, lines = wait(interval=interval, timeout=timeout)
+            for line in lines:
+                print(line, flush=True)
+            return code
+        if cmd == "answer":
+            try:
+                print(json.dumps(read_answer(db_path(), int(args[0])), ensure_ascii=False))
+            except LookupError as e:
+                print(str(e).strip("'\""), file=sys.stderr)
+                return EXIT_NO_ANSWER
+            return 0
+        if cmd == "record":
+            text = _take(args, "--text")
+            question = int(args[0])
+            choice = None if text is not None else int(args[1])
+            code, message = record(default_runner, question, choice, text)
+            print(message, file=sys.stderr if code else sys.stdout)
+            return code
+    except (IndexError, ValueError):
+        print(f"lazygtd_events.py {cmd}: 引数が違う（--help を見る）", file=sys.stderr)
+        return 2
+    except (LazygtdError, sqlite3.Error, OSError) as e:
+        print(f"lazygtd_events.py {cmd}: {e}", file=sys.stderr)
+        return 2
+    print(f"知らないコマンド: {cmd}（--help を見る）", file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
