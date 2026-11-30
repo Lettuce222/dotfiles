@@ -21,9 +21,16 @@ Usage:
   watch.py seen <source> [--dry-run]
       標準入力の JSON Lines（各行に "key" が要る）のうち、まだ知らせていないものだけを出して記録する。
       Slack のように、スクリプトの外で集めた出来事に使う。
+  watch.py waiting [--dry-run]
+      lazygtd の連絡待ち（waiting）の項目のうち、watch に PR の URL があるものを読み、1 件 1 行の JSON で出す。
+      PR がすべて merge・close 済みの項目は `lazygtd watch-resolve`（--by chore-hub-watch）で次の行動に戻し、
+      {"kind": "resolved", "id", "title", "who", "then", "urls"} を出す（--dry-run では戻さない）。
+      まだ開いている PR がある項目は {"kind": "open", "id", "revision", "title", "who", "then", "urls", "prs"} を出す。
+      prs は URL ごとの {state, reviewDecision, isDraft, reviews: [{author, state}]}。lazygtd の DB は
+      LAZYGTD_DB（無ければ lazygtd の既定）、実行ファイルは LAZYGTD（無ければ PATH の lazygtd）。
 
 出来事の形: {"source", "kind", "key", "keys"?, "url", "title", "repo"?, "note"?, "at"}
-gh が失敗したら標準エラーに理由を出して終了コード 2 で終わる。
+gh か lazygtd が失敗したら標準エラーに理由を出して終了コード 2 で終わる。
 """
 
 from __future__ import annotations
@@ -32,6 +39,7 @@ import argparse
 import datetime as dt
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -63,6 +71,8 @@ OWN_QUERY = (
     + " commits(last:1){nodes{commit{statusCheckRollup{state}}}}"
     + "}}}}"
 )
+
+PR_RE = re.compile(r"https://github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)/pull/(\d+)/?")
 
 REQUEST_SEARCH = "is:pr is:open -is:draft archived:false user-review-requested:@me"
 OWN_SEARCH = "is:pr is:open archived:false author:@me"
@@ -252,6 +262,107 @@ def github_events(cfg: dict) -> list[dict]:
     return events
 
 
+def pr_states(urls: list[str]) -> dict[str, dict]:
+    """PR の URL ごとに {state, reviewDecision, isDraft, reviews} を返す。読むだけ。読めない PR は入らない。"""
+    if not urls:
+        return {}
+    parts = []
+    for i, url in enumerate(urls):
+        owner, name, number = PR_RE.fullmatch(url).groups()
+        parts.append(
+            f'p{i}: repository(owner:"{owner}",name:"{name}")'
+            f"{{pullRequest(number:{number}){{state reviewDecision isDraft"
+            f" latestReviews(first:20){{nodes{{author{{login}} state}}}}}}}}"
+        )
+    cmd = [os.environ.get("AGENT_WATCH_GH", "gh"), "api", "graphql", "-f", "query=query{" + " ".join(parts) + "}"]
+    try:
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise GhError(f"gh を実行できません: {e}") from e
+    # 見つからない PR があると errors が付くが、data の残りは使える。
+    try:
+        data = json.loads(res.stdout or "{}").get("data") or {}
+    except json.JSONDecodeError as e:
+        raise GhError(res.stderr.strip() or str(e)) from e
+    if not data and res.returncode != 0:
+        raise GhError(res.stderr.strip() or f"gh が終了コード {res.returncode} で失敗しました")
+    out = {}
+    for i, url in enumerate(urls):
+        pr = (data.get(f"p{i}") or {}).get("pullRequest")
+        if pr:
+            reviews = (pr.pop("latestReviews", None) or {}).get("nodes") or []
+            pr["reviews"] = [{"author": (r.get("author") or {}).get("login"), "state": r.get("state")} for r in reviews]
+            out[url] = pr
+    return out
+
+
+# ---------------------------------------------------------------------------
+# lazygtd の連絡待ち
+
+
+class LazygtdError(RuntimeError):
+    pass
+
+
+def lazygtd(args: list[str]) -> str:
+    cmd = [os.environ.get("LAZYGTD") or "lazygtd"]
+    if os.environ.get("LAZYGTD_DB"):
+        cmd += ["--db", os.environ["LAZYGTD_DB"]]
+    try:
+        res = subprocess.run(cmd + args, capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise LazygtdError(f"lazygtd を実行できません: {e}") from e
+    if res.returncode != 0:
+        raise LazygtdError(res.stderr.strip() or f"lazygtd が終了コード {res.returncode} で失敗しました")
+    return res.stdout
+
+
+def watched_urls(item: dict) -> list[str]:
+    """watch の URL。PR の URL でないものが混じっていれば、自動では扱わない（空を返す）。"""
+    words = ((item.get("planning") or {}).get("watch") or "").split()
+    if not words or not all(PR_RE.fullmatch(w) for w in words):
+        return []
+    return words
+
+
+def closed(pr: dict | None) -> bool:
+    return bool(pr) and pr.get("state") in ("MERGED", "CLOSED")
+
+
+def waiting_report(items: list[dict], states: dict[str, dict]) -> list[tuple[dict, dict]]:
+    """(連絡待ちの項目, 出す行)。行の kind は resolved（PR がすべて閉じた）か open。"""
+    out = []
+    for item in items:
+        urls = watched_urls(item)
+        if not urls or item.get("box_id") != "waiting" or item.get("done") or item.get("archived"):
+            continue
+        planning = item.get("planning") or {}
+        base = {"id": item["id"], "title": item.get("title"), "who": planning.get("who"),
+                "then": planning.get("then"), "urls": urls}
+        if all(closed(states.get(u)) for u in urls):
+            out.append((item, dict(base, kind="resolved")))
+        elif all(u in states for u in urls):
+            out.append((item, dict(base, kind="open", revision=item.get("revision"),
+                                   prs={u: states[u] for u in urls})))
+    return out
+
+
+def cmd_waiting(args) -> int:
+    try:
+        items = json.loads(lazygtd(["list", "--json", "--box", "waiting", "--open"]))
+        urls = sorted({u for it in items for u in watched_urls(it)})
+        states = pr_states(urls)
+        for item, line in waiting_report(items, states):
+            if line["kind"] == "resolved" and not args.dry_run:
+                lazygtd(["watch-resolve", str(item["id"]), str(item["revision"]), *line["urls"],
+                         "--by", "chore-hub-watch"])
+            print(json.dumps(line, ensure_ascii=False))
+    except (GhError, LazygtdError, json.JSONDecodeError) as e:
+        print(f"watch.py: {e}", file=sys.stderr)
+        return 2
+    return 0
+
+
 # ---------------------------------------------------------------------------
 # 入口
 
@@ -312,6 +423,8 @@ def main(argv: list[str] | None = None, now: dt.datetime | None = None, stdin=No
     p = sub.add_parser("seen")
     p.add_argument("source")
     p.add_argument("--dry-run", action="store_true")
+    p = sub.add_parser("waiting")
+    p.add_argument("--dry-run", action="store_true")
     args = parser.parse_args(argv)
 
     directory = state_dir()
@@ -327,6 +440,8 @@ def main(argv: list[str] | None = None, now: dt.datetime | None = None, stdin=No
         return 0 if in_work_hours(now, load_config(directory)) else 1
     if args.cmd == "prs":
         return cmd_github(args, directory, now)
+    if args.cmd == "waiting":
+        return cmd_waiting(args)
     return cmd_seen(args, directory, now, stdin or sys.stdin)
 
 

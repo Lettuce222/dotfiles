@@ -211,6 +211,75 @@ class HeartbeatTest(unittest.TestCase):
         self.assertEqual(self.stale_output(NOW.replace(hour=23)), "")
 
 
+def waiting_item(iid, watch_value, box="waiting", who="レビュアー", then="続きを頼む"):
+    return {"id": iid, "revision": 4, "title": f"t{iid}", "box_id": box, "done": False, "archived": False,
+            "planning": {"watch": watch_value, "who": who, "then": then}}
+
+
+PR1 = "https://github.com/o/r/pull/1"
+PR2 = "https://github.com/o/r/pull/2"
+
+
+class WaitingTest(unittest.TestCase):
+    def test_watched_urls_only_when_all_are_prs(self):
+        self.assertEqual(watch.watched_urls(waiting_item(1, f"{PR1} {PR2}")), [PR1, PR2])
+        self.assertEqual(watch.watched_urls(waiting_item(1, f"{PR1} https://example.invalid/x")), [])
+        self.assertEqual(watch.watched_urls(waiting_item(1, None)), [])
+
+    def test_resolved_when_every_pr_is_closed(self):
+        items = [waiting_item(1, f"{PR1} {PR2}")]
+        states = {PR1: {"state": "MERGED"}, PR2: {"state": "CLOSED"}}
+        [(item, line)] = watch.waiting_report(items, states)
+        self.assertEqual(line["kind"], "resolved")
+        self.assertEqual(line["then"], "続きを頼む")
+
+    def test_open_carries_the_reviews(self):
+        items = [waiting_item(1, f"{PR1} {PR2}")]
+        states = {PR1: {"state": "MERGED"}, PR2: {"state": "OPEN", "reviews": [{"author": "x", "state": "APPROVED"}]}}
+        [(_, line)] = watch.waiting_report(items, states)
+        self.assertEqual(line["kind"], "open")
+        self.assertEqual(line["prs"][PR2]["reviews"][0]["state"], "APPROVED")
+
+    def test_unreadable_pr_is_left_alone(self):
+        self.assertEqual(watch.waiting_report([waiting_item(1, PR1)], {}), [])
+
+    def test_other_boxes_are_ignored(self):
+        self.assertEqual(watch.waiting_report([waiting_item(1, PR1, box="next")], {PR1: {"state": "MERGED"}}), [])
+
+    def test_cmd_waiting_resolves_closed_items(self):
+        calls = []
+
+        def fake_lazygtd(args):
+            calls.append(args)
+            if args[0] == "list":
+                return json.dumps([waiting_item(1, PR1), waiting_item(2, PR2)])
+            return "{}"
+
+        states = {PR1: {"state": "MERGED"}, PR2: {"state": "OPEN", "reviews": []}}
+        out = io.StringIO()
+        with mock.patch.object(watch, "lazygtd", fake_lazygtd), \
+                mock.patch.object(watch, "pr_states", lambda urls: states), redirect_stdout(out):
+            code = watch.main(["waiting"])
+        self.assertEqual(code, 0)
+        self.assertIn(["watch-resolve", "1", "4", PR1, "--by", "chore-hub-watch"], calls)
+        self.assertFalse(any(c[0] == "watch-resolve" and c[1] == "2" for c in calls))
+        lines = [json.loads(line) for line in out.getvalue().splitlines()]
+        self.assertEqual([line["kind"] for line in lines], ["resolved", "open"])
+
+    def test_cmd_waiting_dry_run_writes_nothing(self):
+        calls = []
+
+        def fake_lazygtd(args):
+            calls.append(args)
+            return json.dumps([waiting_item(1, PR1)])
+
+        with mock.patch.object(watch, "lazygtd", fake_lazygtd), \
+                mock.patch.object(watch, "pr_states", lambda urls: {PR1: {"state": "MERGED"}}), \
+                redirect_stdout(io.StringIO()):
+            self.assertEqual(watch.main(["waiting", "--dry-run"]), 0)
+        self.assertEqual([c[0] for c in calls], ["list"])
+
+
 class SkillFrontmatterTest(unittest.TestCase):
     def test_model_can_invoke_the_skill(self):
         # /loop の cron の発火は、モデルが Skill ツールで読み込むことがある。
