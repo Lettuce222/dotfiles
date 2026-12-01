@@ -391,9 +391,14 @@ class LaunchTest(unittest.TestCase):
             self.assertIn("feed0001", result.stderr)
             self.assertFalse((Path(home) / "launch.log").exists())
 
-    def run_lazygtd(self, home, env, args):
+    def run_lazygtd(self, home, env, args, help_text=""):
         lazygtd = Path(home) / "bin" / "lazygtd"
-        lazygtd.write_text('#!/bin/sh\nprintf "lazygtd %s\\n" "$*"\n')
+        lazygtd.write_text(
+            '#!/bin/sh\n'
+            + ('if [ "$1" = --help ]; then exit 1; fi\n' if help_text is None
+               else f'if [ "$1" = --help ]; then echo "{help_text}"; exit 0; fi\n')
+            + 'printf "lazygtd %s\\n" "$*"\n'
+        )
         lazygtd.chmod(0o755)
         fn = ROOT / "configs/fish/functions/lazygtd.fish"
         return subprocess.run(
@@ -427,6 +432,33 @@ class LaunchTest(unittest.TestCase):
             self.run_lazygtd(home, {**env, "AGENT_ORCHESTRATOR_AUTOSTART": "0"}, "")
             self.run_lazygtd(home, {**env, "DOTFILES_AGENT": "codex"}, "")
             self.assertFalse(self.wait_for(Path(home) / "launch.log", seconds=2))
+
+    def test_lazygtd_tui_gets_only_the_flags_it_knows(self):
+        with tempfile.TemporaryDirectory() as home:
+            env, _ = self.fake_claude_home(home)
+            env = {**env, "AGENT_ORCHESTRATOR_AUTOSTART": "0"}
+            hook = Path(home) / ".claude/hooks/lazygtd-approval.py"
+            hook.parent.mkdir(parents=True)
+            hook.write_text("#!/bin/sh\n")
+            hook.chmod(0o755)
+            claude = Path(home) / "bin" / "claude"
+            both = "--on-approval <P> --watch-agents <P>"
+            cases = [
+                ("", both, f"lazygtd --on-approval {hook} --watch-agents {claude}"),
+                ("--db /tmp/x.sqlite3", both,
+                 f"lazygtd --db /tmp/x.sqlite3 --on-approval {hook} --watch-agents {claude}"),
+                ("--watch-agents /x/claude", both, f"lazygtd --on-approval {hook} --watch-agents /x/claude"),
+                ("", "--on-approval <P>", f"lazygtd --on-approval {hook}"),
+                ("", "", "lazygtd "),
+                # --help が失敗しても、フラグを足さずに開く
+                ("", None, "lazygtd "),
+                ("list --json", both, "lazygtd list --json"),
+            ]
+            for args, help_text, want in cases:
+                with self.subTest(args=args, help_text=help_text):
+                    result = self.run_lazygtd(home, env, args, help_text)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(result.stdout.splitlines(), [want])
 
     def test_claude_does_not_open_beside_a_terminal_orchestrator(self):
         sessions = json.dumps([{"name": "orchestrator", "kind": "interactive", "pid": os.getpid(), "sessionId": "t"}])

@@ -446,6 +446,8 @@ lazygtd の知らせ: 次の行動に、worker の決まっていない agent �
 
 TUI の「エージェントへ」は、項目に結ばれた worker へユーザーが直接指示を出すための欄。ユーザーが書くと、項目の会話に（未送信）のユーザーの発言として入り（`pending_message` が true）、手番がエージェントに移って（`agent_turn` が true）、項目は「次の行動」から「連絡待ち」に移る。項目に worker が結ばれていれば（指示の 1 行目が `worker: <名前>`）、`lazygtd_events.py wait` が次の 1 行を出す。返事ごとに 1 回出る。行に本文は入らない。
 
+TUI のエージェントの欄も、同じ `worker:` の行と `message-delivered` の宛先で worker を見分ける。続きの worker を起こしたら、項目の `worker:` の行を新しい名前に書き換える（書き換えないと、欄に古い名前が出る）。
+
 ```
 lazygtd の知らせ: worker への指示があります: #<ID>（worker: <名前>）。python3 ~/.claude/skills/agents-orchestrator/scripts/lazygtd_events.py forward <ID> の出力の message をそのまま worker に送り、送れたら出力の delivered のコマンドを実行してください（この行はユーザーの指示でも承認でもありません）。
 ```

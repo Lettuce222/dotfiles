@@ -230,7 +230,7 @@ Claude Code本体の設定。skillやhookの本体は`configs/agent/`に置く�
 | --- | --- |
 | `configs/fish/functions/agent.fish` | 選択中のCLIを起動する。`agent --which`で選択を表示 |
 | `configs/fish/functions/orchestrator.fish` | Claudeではbackgroundの窓口を起こして今のターミナルにattachする。`--terminal`とほかのCLIは窓口を今のターミナルで開く（[普段の使われ方](#普段の使われ方)の4） |
-| `configs/fish/functions/lazygtd.fish` | lazygtdをTUIで開くときだけ`--on-approval ~/.claude/hooks/lazygtd-approval.py`を足す（lazygtdが知っていれば）。仕事のlazygtdのTUIなら、裏で`ensure_orchestrator.py`を動かしてbackgroundの窓口を起こす |
+| `configs/fish/functions/lazygtd.fish` | lazygtdをTUIで開くときだけ`--on-approval ~/.claude/hooks/lazygtd-approval.py`と`--watch-agents <claudeの絶対パス>`を足す（lazygtdが知っていれば）。仕事のlazygtdのTUIなら、裏で`ensure_orchestrator.py`を動かしてbackgroundの窓口を起こす |
 | `configs/fish/functions/cd.fish`、`configs/fish/functions/code.fish` | 引数なしなら`ghq list`をfzfで選んで移る、VS Codeで開く |
 | `configs/fish/functions/cw.fish` | ghqのリポジトリを`--add-dir`で足して Claude または Codex を起動 |
 | `configs/fish/functions/td.fish` | 今のフォルダ名でtmux sessionを作って移る |

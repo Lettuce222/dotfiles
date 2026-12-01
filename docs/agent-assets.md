@@ -234,6 +234,7 @@ Claude Code（2.1.322で確認）は、AskUserQuestionの選択肢のpreviewを�
 - 前の案件の一覧と対応する形: 案件はプロジェクト（`projects`）、TODOはユーザーの番の次の行動（`next`、`assignee me`、期日は`due`）、Waitingは連絡待ち（`waiting`、`who`・`follow_up`・`then`・`watch`）、Laterはいつかやる（`someday`）、予定は`due`を付けたいつかやる、資料は`links`と窓口の返事、未報告は窓口の返事（`reply --as agent`。ユーザーがTUIで読むまで未読）
 - 書く人: 窓口が、依頼を受けたとき、ユーザーの番や待ちが生まれたとき、workerを片付ける前に書く。見張りは解けた連絡待ちを次の行動に戻すだけ。workerは問い（`question-import`）だけを書く
 - workerと項目の結び: 窓口が項目の指示（`instruct`）の1行目を`worker: <worker名>`にする。lazygtdのlinksはhttp(s)だけで、workerの名前の欄も無いため
+- TUIのエージェントの欄: lazygtdのTUIは、サイドバーの一番上に、動いている窓口とworkerと、それぞれのいまのステップを出す。workerは、指示の1行目の`worker:`と、`message-delivered`の宛先で見分ける。`configs/fish/functions/lazygtd.fish`が、TUIで開くとき`--watch-agents <claudeの絶対パス>`を足す（lazygtdの`--help`にあり、`claude`が見つかるときだけ）。lazygtdは5秒ごとに`claude agents --json`を読み、busyかどうかと、`~/.claude/tasks/<sessionId>/`のin_progressのステップを出す。無ければDBだけの表示になる
 - 前の仕組みの案件（`~/hub/state/cases/`）とhub v2の項目（`~/hub/gtd/`）は、lazygtdに移したあと読むだけの保存として残す。`agents-orchestrator`の`scripts/gtd.py`は、移さなかった項目を読むだけの口（`json`・`show`）。テストは`python3 -m unittest configs/agent/tests/test_gtd.py`
 
 `agents-orchestrator`の`scripts/lazygtd_events.py`は、lazygtdの動きを窓口に知らせる。Pythonの標準ライブラリとlazygtdのCLIだけで動き、`record`のほかはlazygtdに書き込まない。前はOrcaのHub (local)が窓口のターミナルに1行を打ち込んでいたが、lazygtdの振り分け係（`dispatcher_item`）はlazygtdが起動する別のセッションにしか送れず、動いている窓口のセッションには届かないので、窓口が自分で待つ形にした。
