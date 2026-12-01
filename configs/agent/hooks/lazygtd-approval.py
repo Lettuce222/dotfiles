@@ -20,7 +20,8 @@ The question's `action`:
       draft as the `body_key` argument.
 
   Without `action`, a question with a command is {"type": "bash", "worker": null}.
-  `worker` null means the orchestrator runs it.
+  `worker` null means the orchestrator runs it. A worker name need not be
+  running yet: the orchestrator may start that worker after the approval.
 
 The record is written only when this runs from the lazygtd TUI a person is
 using. The process tree is checked, the way asks.py once checked that an
@@ -193,7 +194,7 @@ def same_file(a, b):
     return os.path.realpath(os.path.expanduser(a)) == os.path.realpath(os.path.expanduser(b))
 
 
-def build_record(question, known_worker=approvals.known_worker):
+def build_record(question):
     """The approvals.py record the question approves."""
     kind = question.get("kind")
     if kind not in ("approval", "send"):
@@ -211,9 +212,10 @@ def build_record(question, known_worker=approvals.known_worker):
         raise Refused("action は object です")
     worker = action.get("worker")
     if worker is not None:
-        text(worker, "action.worker")
-        if not known_worker(worker):
-            raise Refused(f"worker が見つかりません: {worker}")
+        # まだ起動していない worker でもよい（窓口は承認のあとに起動する）。
+        error = approvals.worker_name_error(worker)
+        if error:
+            raise Refused(f"action.worker: {error}")
     draft = question.get("draft_path")
     digest = question.get("draft_sha256")
     if draft is not None:
@@ -259,7 +261,7 @@ def build_record(question, known_worker=approvals.known_worker):
     return rec
 
 
-def main(stdin=None, env=None, check=check_tui, known_worker=approvals.known_worker, directory=None):
+def main(stdin=None, env=None, check=check_tui, directory=None):
     env = os.environ if env is None else env
     try:
         try:
@@ -273,7 +275,7 @@ def main(stdin=None, env=None, check=check_tui, known_worker=approvals.known_wor
         if approvals.for_question(question.get("question"), directory) is not None:
             print("この問いの承認の記録は、もう書いてあります", file=sys.stderr)
             return 0
-        rec = build_record(question, known_worker)
+        rec = build_record(question)
         approvals.save(rec, directory)
     except Refused as e:
         print(f"lazygtd-approval: {e}", file=sys.stderr)

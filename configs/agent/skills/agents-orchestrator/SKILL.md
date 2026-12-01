@@ -142,6 +142,7 @@ worker の作業が終わり、ユーザーが確かめる番になったら、�
 - lazygtd の CLI からは承認できない（`lazygtd questions <ID> 1` は断られる）。窓口が書けるのは見送る（2）だけ。
 - 記録の中身は `python3 ~/.claude/hooks/approvals.py show --question <問いの ID>` で読める。置き場所は `~/hub/state/approvals/`。
 - `--worker` の無い記録（`action.worker` が null）は、窓口のセッションの呼び出しでだけ使われる。worker 名を書いた記録は、その worker の呼び出しでだけ使われる（下の「worker の実行を承認する」）。
+- 承認のあとに新しい worker を起動して実行させるときは、`action.worker` にまだ起動していない worker の名前を書いてよい。承認されたら、記録が切れる 30 分のうちに、同じ名前で起動する。
 
 ### 窓口のターミナルで聞くとき
 

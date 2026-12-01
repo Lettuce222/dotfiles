@@ -236,12 +236,15 @@ class ApprovalTest(unittest.TestCase):
         self.assertEqual(r.returncode, 3)
         self.assertEqual(self.records(), [])
 
-    def test_worker_name_must_exist(self):
-        r = self.add("bash", "--command", "git push --force", "--worker", "impl-nope")
-        self.assertEqual(r.returncode, 2)
-        r = self.add("bash", "--command", "git push --force", "--worker", "orchestrator")
-        self.assertEqual(r.returncode, 2)
+    def test_worker_name_must_be_a_worker_name(self):
+        for name in ("orchestrator", "a b", "", "-x"):
+            r = self.add("bash", "--command", "git push --force", "--worker", name)
+            self.assertEqual(r.returncode, 2, name)
         self.assertEqual(self.records(), [])
+        # まだ起動していない worker の記録も書ける（窓口は承認のあとに起動する）
+        r = self.add("bash", "--command", "git push --force", "--worker", "impl-not-started-yet")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual([json.loads(p.read_text())["worker"] for p in self.records()], ["impl-not-started-yet"])
 
     def test_gate_denies_record_writes_outside_the_orchestrator(self):
         cmds = [

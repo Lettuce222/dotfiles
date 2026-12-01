@@ -136,7 +136,7 @@ worker（`claude --bg`で起動したbackgroundのセッション）の画面は
   - 親が`~/.local/bin/lazygtd`の実体で、その親がシェル（fish・zsh・bash・sh）。`script`やpythonなどのptyの中で動かしたlazygtdは断る
   - 祖先にClaude Code（`claude`、`…/claude/versions/…`、npmの`claude-code`）が無く、`/usr/bin/login`（Orcaの端末）か、いつものtmuxのサーバー（`-L`・`-S`なし）がある
   - 下書きがあれば、今の中身のsha256が問いのものと同じ。Bashのコマンドが読む本文のファイル（`--body-file`など）は、問いの下書きだけ。MCPの本文は下書きの中身
-  - `action.worker`が`claude agents --json --all`にあるworker
+  - `action.worker`がworkerの名前の形（英数字・`.`・`_`・`-`の64文字まで、`orchestrator`でない）。まだ起動していないworkerでもよい。窓口は承認のあとにそのworkerを起動して実行させることがあるため。記録はその名前のbackgroundのセッションでしか使えず、30分で切れる
 - 窓口は`lazygtd_events.py`の知らせ（「承認の問いに答えがありました」）を受け、`lazygtd_events.py answer <ID>`の`approved`がtrue（選択肢1で、その問いの記録がある）のときだけ、記録のとおりに実行する（workerの操作なら、workerに実行し直させる）
 - lazygtdのCLIからは承認できない（`questions ID 1`は承認・送信の確認の問いには断られる）。答えを書けても、記録はTUIのhookでしか書かれない
 - 守れる範囲は`approvals.py`と同じ。CLIで答える、hookを直接呼ぶ、TUIをptyの中で動かす、端末に文字を打つ（`agent-ui-guard.py`が止める）といった、うっかりと素直な試みは止める。同じユーザーのプロセスは記録のファイルを直接書けるので、悪意のあるプロセスは防げない

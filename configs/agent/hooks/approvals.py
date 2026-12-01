@@ -340,8 +340,22 @@ def writer_is_orchestrator():
     return is_orchestrator(session_entry(os.environ.get("CLAUDE_CODE_SESSION_ID")))
 
 
-def known_worker(name):
-    return any(is_worker(a) and a.get("name") == name for a in agents(include_stopped=True))
+WORKER_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+
+
+def worker_name_error(name):
+    """Why name cannot be the worker of a record, or None.
+
+    The worker need not exist yet: the orchestrator often asks for the approval
+    first and starts the worker that runs it afterwards. A record for a name no
+    session has is unused and expires, and only a background session with that
+    name can take it (allowed_for), so the name's form is all that is checked.
+    """
+    if not isinstance(name, str) or not WORKER_NAME.fullmatch(name):
+        return f"worker の名前の形ではありません: {name!r}（英数字・.・_・- の 64 文字まで）"
+    if name == orchestrator_name():
+        return f"worker に窓口の名前は書けません: {name}（窓口の記録は worker を書かない）"
+    return None
 
 
 # --- CLI -------------------------------------------------------------------
@@ -392,11 +406,9 @@ def main(argv=None):
     if not writer_is_orchestrator():
         print("approvals.py: 承認の記録を書けるのは窓口（orchestrator）のセッションだけです", file=sys.stderr)
         return 3
-    if args.worker and not known_worker(args.worker):
-        print(
-            f"approvals.py: worker が見つかりません: {args.worker}（claude agents --json --all の name を書く）",
-            file=sys.stderr,
-        )
+    error = worker_name_error(args.worker) if args.worker is not None else None
+    if error:
+        print(f"approvals.py: {error}", file=sys.stderr)
         return 2
     try:
         if args.kind == "bash":

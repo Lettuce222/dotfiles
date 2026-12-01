@@ -92,7 +92,7 @@ class RecordTest(unittest.TestCase):
         q.update(fields)
         return q
 
-    def run_hook(self, question, tui=True, workers=("impl-x",)):
+    def run_hook(self, question, tui=True):
         def check():
             self.checked.append(True)
             if not tui:
@@ -105,7 +105,6 @@ class RecordTest(unittest.TestCase):
                 stdin=io.StringIO(json.dumps(question)),
                 env={"LAZYGTD_APPROVAL_TOKEN_FILE": str(self.token)},
                 check=check,
-                known_worker=lambda name: name in workers,
                 directory=self.dir,
             )
         finally:
@@ -131,7 +130,30 @@ class RecordTest(unittest.TestCase):
         code, err = self.run_hook(self.question(action={"type": "bash", "worker": "impl-x"}))
         self.assertEqual(code, 0, err)
         self.assertEqual(self.records()[0]["worker"], "impl-x")
-        self.assertEqual(self.run_hook(self.question(question=8, action={"type": "bash", "worker": "nobody"}))[0], 1)
+
+    def test_a_worker_that_has_not_started_yet_can_be_approved(self):
+        # 窓口は承認のあとに worker を起動するので、まだ居ない名前でも記録を書く（lazygtd の問い #10）
+        send = dict(question=10, kind="send", destination="example.invalid/pr/660", draft_path=str(self.draft),
+                    draft_sha256=self.digest, command=f"gh pr edit 660 --repo o/r --body-file {self.draft}",
+                    action={"type": "bash", "worker": "chore-roadmap-660-edit"})
+        code, err = self.run_hook(self.question(**send))
+        self.assertEqual(code, 0, err)
+        [rec] = self.records()
+        self.assertEqual((rec["question"], rec["worker"]), (10, "chore-roadmap-660-edit"))
+        # その名前の background セッションだけが使える
+        call = {"command": send["command"]}
+        worker = {"kind": "background", "name": "chore-roadmap-660-edit"}
+        self.assertFalse(approvals.allowed_for(rec, {"kind": "background", "name": "impl-x"}))
+        self.assertFalse(approvals.allowed_for(rec, {"kind": "background", "name": "orchestrator"}))
+        self.assertTrue(approvals.allowed_for(rec, worker))
+        self.assertTrue(approvals.match(rec, "Bash", call)[0])
+
+    def test_a_worker_name_must_be_a_name(self):
+        for i, name in enumerate(["", " ", "a b", "x;rm", "-x", "orchestrator", "a" * 65, 3]):
+            code, err = self.run_hook(self.question(question=20 + i, action={"type": "bash", "worker": name}))
+            self.assertEqual(code, 1, name)
+            self.assertIn("action.worker", err)
+        self.assertEqual(self.records(), [])
 
     def test_a_send_by_gh_needs_the_draft_as_its_only_body(self):
         send = dict(kind="send", destination="example.invalid/pr/1", draft_path=str(self.draft),
