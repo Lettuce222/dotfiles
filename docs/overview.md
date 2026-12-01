@@ -168,6 +168,7 @@ Claude CodeとCodexに読ませる指示・skill、Claude専用hook。配線と�
 | `configs/agent/hooks/tmux-socket-guard.py` | Bashの実行前 | いつも使っているtmuxサーバーを止めるコマンドを止める |
 | `configs/agent/hooks/agent-ui-guard.py` | Bashの実行前 | 人が押すボタンやほかのセッションへの入力に届くコマンド（読むだけでないOrcaのCLI、osascriptのUI操作、cliclick、いつものtmuxサーバーへのsend-keys）を確認に回す。承認の記録があれば通す |
 | `configs/agent/hooks/ask-preview-guard.py` | AskUserQuestionの前 | 全部は表示されないpreview（2000文字超え、端末に収まらない行数）と、上の返事を参照する問いを止める。`--check <file>`で下書きを確かめ、`--pages <file>`で本文をpreviewのページに分ける |
+| `configs/agent/hooks/gh-wrapper-env.py` | セッションの開始（起動・resume・`/clear`・compact） | `AGENT_GH_WRAPPER_DIR`（無ければfishの設定から読む）に`gh`があれば、Bashツールの`PATH`の先頭に置く。`claude --bg`のセッションは環境をdaemonから受け継ぐため、ラッパーより前にmiseの`gh`が来ることがある |
 
 #### テスト（`configs/agent/tests/`）
 
@@ -182,6 +183,7 @@ Claude CodeとCodexに読ませる指示・skill、Claude専用hook。配線と�
 | `configs/agent/tests/test_tmux_socket_guard.py` | `tmux-socket-guard.py` |
 | `configs/agent/tests/test_agent_ui_guard.py` | `agent-ui-guard.py`と、`approval-gate.py`がその呼び出しの記録を使わないこと |
 | `configs/agent/tests/test_ask_preview_guard.py` | `ask-preview-guard.py` |
+| `configs/agent/tests/test_gh_wrapper_env.py` | `gh-wrapper-env.py`（環境変数・fishからの読み取り、ラッパーが無いときに何も書かないこと） |
 | `configs/agent/tests/test_gtd.py` | `gtd.py`（読むだけの`json`・`show`と、書き込みのコマンドが無いこと） |
 | `configs/agent/tests/test_lazygtd_events.py` | `lazygtd_events.py`（作りもののlazygtdとDBで知らせの判定、`wait`が同時に1つだけ読むこと。lazygtdがPATHにあれば、一時のDBで本物のCLIも通す） |
 | `configs/agent/tests/test_ensure_orchestrator.py` | `ensure_orchestrator.py`（動いている・端末の窓口・止まった窓口・続けてもすぐ止まる・止めてあるときの扱い） |

@@ -6,7 +6,7 @@
 
 - Fish: `configs/fish/**/*.local.fish`（補完はファイル名がコマンド名と一致する必要があるため、`conf.d/*.local.fish`内で読み込む）
 - Fish function: `configs/fish/functions/local/*`
-- `orchestrator` で独自の `gh` ラッパーを優先する場合は、実行ファイルを含むディレクトリを `AGENT_GH_WRAPPER_DIR` で指定する。
+- `orchestrator` と Claude Code の Bash ツールで独自の `gh` ラッパーを優先する場合は、実行ファイルを含むディレクトリを `AGENT_GH_WRAPPER_DIR` で指定する（`conf.d/*.local.fish` で `set -gx`）。Claude Code では SessionStart の hook（`configs/agent/hooks/gh-wrapper-env.py`）がこの値を読み、Bash ツールの `PATH` の先頭に置く。
 - Claude Code: `configs/claude/settings.local.json`（下の「Claude Codeのuser設定」を参照）
 - mise: `configs/mise/config.toml`（下の「miseの設定」を参照）
 - Gitのglobalのignore: `configs/git/ignore`（下の「Gitのglobalのignore」を参照）
