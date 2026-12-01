@@ -130,7 +130,7 @@ worker（`claude --bg`で起動したbackgroundのセッション）の画面は
 承認（外に出す文面の送信、workerの承認の要る実行、窓口の承認の要る操作）は、lazygtdのTUIで問いを読んで答えるだけで済む。
 
 - 窓口がkind `approval`（実行）か`send`（送信）の問いを出す。問いには、コマンドの全文（`command`）、送る下書き（`draft_path`と`draft_sha256`）、送り先（`destination`）、`action`（`{"type": "bash"|"mcp", "worker": <worker名かnull>}`、MCPなら`tool`・`params`・`body_key`）を書く。lazygtdは`action`を解かず、そのまま見せて渡す
-- lazygtdのTUIは、これらをMarkdownを通さずにそのまま出し（見えない文字は`⟨U+200B⟩`の形）、最後まで読まないと承認させない。承認すると、`--on-approval`のhook（`configs/fish/functions/lazygtd.fish`がTUIのときだけ足す）を、問いのJSONを標準入力にして呼ぶ。hookが0で終わったときだけ答えを残し、ほかは問いを開いたままにして、hookの理由を出す
+- lazygtdのTUIは、これらをMarkdownを通さずにそのまま出し（見えない文字は`⟨U+200B⟩`の形）、最後まで読まないと承認させない。答えを待つ問いは次の行動（欄2）の先頭に行として並び、フォーカスするとDetailsに全文が出る。`y`で承認・送る（Detailsで最後の行まで表示したあとだけ）、`n`を2回で見送る、`o`で文で答える（sendは直しを頼む。approvalは不可）、`Enter`か`!`で今までの問いの画面を開いて番号で選ぶ（lazygtdの`docs/approval-hook.md`の「次の行動の中で答える」）。承認すると、`--on-approval`のhook（`configs/fish/functions/lazygtd.fish`がTUIのときだけ足す）を、問いのJSONを標準入力にして呼ぶ。hookが0で終わったときだけ答えを残し、ほかは問いを開いたままにして、hookの理由を出す
 - `lazygtd-approval.py`は、次のすべてを確かめてから、問いの中身から記録を1件書く（`question`に問いのID、`source: "lazygtd"`）
   - tokenのファイル（`LAZYGTD_APPROVAL_TOKEN_FILE`）の中身が、JSONの`token`と同じ
   - 親が`~/.local/bin/lazygtd`の実体で、その親がシェル（fish・zsh・bash・sh）。`script`やpythonなどのptyの中で動かしたlazygtdは断る

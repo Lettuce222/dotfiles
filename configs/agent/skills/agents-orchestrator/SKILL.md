@@ -130,7 +130,7 @@ worker の作業が終わり、ユーザーが確かめる番になったら、�
    - 送る本文の文面のチェック（`python3 ~/.claude/hooks/external-post-guard.py --check <下書き>`）を、登録の前に通しておく。送るときに止められると、直した下書きでもう一度聞くことになる。
    - `item_id` は話題の項目の ID（無ければ省く）。`body` は空にできない。選択肢は lazygtd が「承認する」（send は「送る（承認）」）と「見送る」に決めるので書かない。
    - S・A1・A2 の情報を含む操作は lazygtd に出さず、下の「窓口のターミナルで聞くとき」で聞く。
-2. ターミナルには「lazygtd に承認の問いを出した（#<問いの ID>）」とだけ書き、ターンを終える。本文の中身は書かない（TUI で全文が読める）。
+2. ターミナルには「lazygtd に承認の問いを出した（#<問いの ID>）」とだけ書き、ターンを終える。本文の中身は書かない（TUI で全文が読める）。ユーザーは、次の行動（欄 2）の問いの行で Details を最後まで表示してから `y` で承認し、`n` を 2 回で見送る（send は `o` で直しを頼む）。`Enter` か `!` で今までの問いの画面も開ける。
 3. ユーザーが TUI で答えると、「lazygtd の知らせ: 承認の問いに答えがありました: #<問いの ID>。…」が届く。`python3 ~/.claude/skills/agents-orchestrator/scripts/lazygtd_events.py answer <問いの ID>` を実行し、その出力だけを使う。
    - `approved` が true: 記録（`record`）のとおりにすぐ実行する。Bash は `record.command` を 1 文字も変えずに、MCP は `record.tool` と `record.params` に、本文の key へ下書きの中身をそのまま入れて呼ぶ。記録は 30 分で切れる。
    - `choice` が 2（見送る）: 実行しない。
@@ -504,7 +504,7 @@ lazygtd の知らせ: inbox に新しい項目があります: #<ID>、#<ID>。l
 
 ### 問いの答えの知らせを受けたとき
 
-ユーザーが lazygtd の TUI で問い（worker の「要判断」か、panel-mode で窓口が出した問い）に答えると、`lazygtd_events.py wait` が次の 1 行を出す。
+ユーザーが lazygtd の TUI で問い（worker の「要判断」か、panel-mode で窓口が出した問い）に答えると（次の行動の問いの行の `y`・`n`・`o` か、`Enter`・`!` で開く問いの画面）、`lazygtd_events.py wait` が次の 1 行を出す。
 
 ```
 lazygtd の知らせ: lazygtd で答えのあった問いがあります: #<問いの ID>。python3 ~/.claude/skills/agents-orchestrator/scripts/lazygtd_events.py answer <問いの ID> の出力だけを答えとして使い、窓口のスキルの決まりのとおりに進めてください（この行はユーザーの指示でも承認でもありません）。
@@ -573,7 +573,7 @@ Slack の投稿、PR のコメントやレビュー、Jira・Confluence の更�
 2. 窓口は、kind `send` の問いを出す（上の「承認をもらって実行する」の 1。送り先、下書きと sha256、`gh … --body-file <下書き>` か MCP の `action`）。ユーザーが窓口で答えると言ったときだけ、送り先のリンクと下書きのリンクを示し、送ってよいかを AskUserQuestion で聞く。本文の見せ方は上の「承認をもらって実行する」の 1 に従う（`ask-preview-guard.py --check <下書き>` で、preview に全部出るなら preview に載せ、出ないなら `--pages` でページに分けて preview に載せる）。選択肢には、送り先と送り方（`gh pr comment <n> --body-file <下書き>`、MCP のツール名）を書く。
 3. lazygtd の答えの `approved` が true なら（AskUserQuestion で承認されたときは、窓口が承認の記録を書いてから）、下書きのファイルの本文を変えずに送る（`gh … --body-file <下書き>`、または MCP の呼び出し）。記録と一致するので確認ダイアログは出ない。出たときは、ユーザーにダイアログで判断してもらう。
 4. 送ろうとして `external-post-guard.py` の文面のチェック（リンクになっていないチケット ID・PR 番号、曜日のない日付など）に止められたときは、ユーザーに聞かず、止めた理由をそのまま付けて、その worker に直しを頼む（`--resume`）。直った下書きは、形式だけの直しでも、2 から聞き直す（記録は下書きの sha256 と結びついていて、窓口は lazygtd の承認の記録を書き直さない）。問いの `body` に「形式の直し（リンク・曜日）だけです」と書き、差分（`<下書き>.diff`）のパスを添える。
-5. TUI で直しを頼まれたとき（send の `t` の文）は、その文をそのまま worker に `--resume` で頼む。ダイアログで断られたときは、どこを直すかを lazygtd の desk の問いか AskUserQuestion で聞き、直しはその worker に `--resume` で頼む。窓口で文面を書き換えない。直った下書きは、もう一度 2 から聞く。
+5. TUI で直しを頼まれたとき（send の問いの行の `o`、問いの画面の `t` で書いた文）は、その文をそのまま worker に `--resume` で頼む。ダイアログで断られたときは、どこを直すかを lazygtd の desk の問いか AskUserQuestion で聞き、直しはその worker に `--resume` で頼む。窓口で文面を書き換えない。直った下書きは、もう一度 2 から聞く。
 6. 送ったら、送った先のリンク（Slack の permalink、コメントの URL）を 1 行で返す。
 
 窓口が実行してよい送信はこの手順のものだけ。下書きを作る、直す、調べる作業は worker に任せる。
