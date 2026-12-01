@@ -359,6 +359,109 @@ class EventsTest(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn("#10", lines[0])
 
+    def test_wait_takes_over_from_a_wait_whose_session_ended(self):
+        # 窓口が done になっても wait だけが残り、lock を持ったままになる。出来事が終わった
+        # セッションの出力に出て消えないよう、残った wait を止めて引き継ぐ
+        import fcntl
+        fake = FakeLazygtd([])
+        self.poll(fake)
+        fake.items.append(item(9, "inbox"))
+        held = self.hold_waiter({"pid": 4242, "session": "gone-session"})
+        ticks = iter(range(0, 10000, 30))
+        killed = []
+
+        def kill(pid, sig):
+            killed.append((pid, sig))
+            fcntl.flock(held, fcntl.LOCK_UN)  # 止まった wait の lock は OS が外す
+
+        sessions = [{"sessionId": "gone-session", "state": "done"},  # pid が無い: 終わっている
+                    {"sessionId": "me", "pid": 101}]
+        with mock.patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": "me"}):
+            code, lines = ev.wait(fake, self.db, self.state, interval=0, sleep=lambda _: None,
+                                  clock=lambda: next(ticks), sessions=lambda: sessions,
+                                  alive=lambda pid: pid in (101, 4242), is_waiter=lambda pid: pid == 4242,
+                                  kill=kill)
+        self.assertEqual(killed, [(4242, ev.signal.SIGTERM)])
+        self.assertEqual(code, 0)
+        self.assertIn("#9", lines[0])
+        self.assertIn("pid 4242", (self.state.parent / "lazygtd-events.log").read_text(encoding="utf-8"))
+
+    def test_wait_keeps_queueing_behind_a_live_session(self):
+        held = self.hold_waiter({"pid": 4242, "session": "other-session"})
+        ticks = iter([0, 61, 122, 183, 244])
+        listings = []
+
+        def sessions():
+            listings.append(1)
+            # done でもプロセスが残っていれば、まだ動いているセッション
+            return [{"sessionId": "other-session", "state": "done", "pid": 202}]
+
+        def kill(pid, sig):
+            raise AssertionError("動いているセッションの wait は止めない")
+
+        with mock.patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": "me"}):
+            code, lines = ev.wait(FakeLazygtd([]), self.db, self.state, interval=0, timeout=200,
+                                  sleep=lambda _: None, clock=lambda: next(ticks), sessions=sessions,
+                                  alive=lambda pid: pid == 202, is_waiter=lambda pid: True, kill=kill)
+        self.assertEqual((code, lines), (0, []))
+        self.assertEqual(len(listings), 3)
+        self.assertTrue(held)
+
+    def test_wait_does_not_take_over_when_sessions_cannot_be_listed(self):
+        self.hold_waiter({"pid": 4242, "session": "other-session"})
+        ticks = iter([0, 61, 122])
+
+        def kill(pid, sig):
+            raise AssertionError("一覧が読めないときは止めない")
+
+        with mock.patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": "me"}):
+            code, _ = ev.wait(FakeLazygtd([]), self.db, self.state, interval=0, timeout=100,
+                              sleep=lambda _: None, clock=lambda: next(ticks), sessions=lambda: None,
+                              alive=lambda pid: True, is_waiter=lambda pid: True, kill=kill)
+        self.assertEqual(code, 0)
+
+    def test_wait_does_not_kill_a_reused_pid(self):
+        self.hold_waiter({"pid": 4242, "session": "gone-session"})
+        ticks = iter([0, 61, 122])
+
+        def kill(pid, sig):
+            raise AssertionError("wait でないプロセスは止めない")
+
+        with mock.patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": "me"}):
+            code, _ = ev.wait(FakeLazygtd([]), self.db, self.state, interval=0, timeout=100,
+                              sleep=lambda _: None, clock=lambda: next(ticks), sessions=lambda: [],
+                              alive=lambda pid: True, is_waiter=lambda pid: False, kill=kill)
+        self.assertEqual(code, 0)
+
+    def test_wait_ends_quietly_when_its_own_session_ended(self):
+        fake = FakeLazygtd([])
+        self.poll(fake)
+        ticks = iter(range(0, 10000, 30))
+        sleeps = []
+
+        def sessions():
+            fake.items.append(item(9, "inbox"))  # 終わったあとに入った出来事は、次の窓口に残す
+            return [{"sessionId": "me", "state": "done"}]
+
+        with mock.patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": "me"}):
+            code, lines = ev.wait(fake, self.db, self.state, interval=0, sleep=sleeps.append,
+                                  clock=lambda: next(ticks), sessions=sessions,
+                                  alive=lambda pid: False)
+        self.assertEqual(len(sleeps), 1)  # 60 秒ごとに確かめる
+        self.assertEqual((code, lines), (0, []))
+        # 知らせ済みにしていないので、次の wait（新しい窓口）に出る
+        self.assertIn("#9", self.poll(fake)[0])
+        self.assertEqual(ev.read_waiter(ev.waiter_lock_path(self.state)), {})
+
+    def test_session_ended(self):
+        listing = [{"sessionId": "a", "pid": 1}, {"sessionId": "b", "state": "done"}]
+        alive = lambda pid: pid == 1  # noqa: E731
+        self.assertFalse(ev.session_ended("a", listing, alive))
+        self.assertTrue(ev.session_ended("b", listing, alive))
+        self.assertTrue(ev.session_ended("c", listing, alive))  # claude rm で消えた
+        self.assertFalse(ev.session_ended("c", None, alive))
+        self.assertFalse(ev.session_ended(None, listing, alive))
+
     def test_worker_of(self):
         self.assertEqual(ev.worker_of({"instructions": "worker: impl-a.b_c\n本文"}), "impl-a.b_c")
         self.assertIsNone(ev.worker_of({"instructions": "本文\nworker: impl-x"}))

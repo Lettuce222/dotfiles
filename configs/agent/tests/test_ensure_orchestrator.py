@@ -25,24 +25,30 @@ def alive(pid):
 
 
 class FakeClaude:
-    def __init__(self, sessions, launch_output="backgrounded · abcd1234 · orchestrator\n", launch_code=0):
+    def __init__(self, sessions, launch_output="backgrounded · abcd1234 · orchestrator\n", launch_code=0,
+                 launched=None):
         self.sessions = sessions
         self.launch_output = launch_output
         self.launch_code = launch_code
+        self.launched = launched  # 起こしたあとの一覧に出るセッション
         self.calls = []
 
     def __call__(self, args, cwd):
         self.calls.append((args, cwd))
         if args[:1] == ["agents"]:
             return 0, json.dumps(self.sessions)
+        if self.launched and self.launch_code == 0:
+            self.sessions = self.sessions + [self.launched]
         return self.launch_code, self.launch_output
 
     def launches(self):
         return [a for a, _ in self.calls if a[:1] != ["agents"]]
 
 
-def bg(name="orchestrator", pid=None, sid="s-1", started=1, id_="aaaa1111"):
+def bg(name="orchestrator", pid=None, sid="s-1", started=1, id_="aaaa1111", cwd=None):
     entry = {"name": name, "kind": "background", "sessionId": sid, "startedAt": started, "id": id_}
+    if cwd:
+        entry["cwd"] = str(cwd)
     if pid:
         entry["pid"] = pid
     return entry
@@ -69,7 +75,7 @@ class DecideTest(unittest.TestCase):
         )
         self.assertEqual(fake.calls[-1][1], self.home)
         self.assertIn("起動した", line)
-        self.assertIn("起動した（abcd1234）", (self.home / "state/orchestrator-ensure.log").read_text())
+        self.assertIn("起動した: abcd1234（名前 orchestrator）", (self.home / "state/orchestrator-ensure.log").read_text())
 
     def test_does_nothing_while_a_background_orchestrator_runs(self):
         fake = FakeClaude([bg(pid=101, id_="feed0001")])
@@ -89,7 +95,8 @@ class DecideTest(unittest.TestCase):
         fake = FakeClaude([bg(sid="old", started=1), bg(sid="new", started=5, pid=999)])
         line, _ = self.run_ensure(fake)
         self.assertEqual(
-            fake.launches(), [["--bg", "--resume", "new", "--permission-mode", "auto", "/agents-orchestrator"]]
+            fake.launches(),
+            [["--bg", "--resume", "new", "-n", "orchestrator", "--permission-mode", "auto", "/agents-orchestrator"]],
         )
         self.assertIn("続けた", line)
 
@@ -103,6 +110,84 @@ class DecideTest(unittest.TestCase):
         fake3 = FakeClaude([bg(sid="new", started=5)])
         self.run_ensure(fake3, now=1000.0 + 60 + 16 * 60)
         self.assertEqual(fake3.launches()[0][:3], ["--bg", "--resume", "new"])
+
+    def log(self):
+        return (self.home / "state/orchestrator-ensure.log").read_text(encoding="utf-8")
+
+    def test_follows_a_resumed_copy_that_got_another_id_and_name(self):
+        # --resume が写しを作り、名前が orchestrator-<話題> になった。名前で探すと見失い、30 分ごとに
+        # 元のセッションをまた続けて、窓口が増えていた
+        orig = bg(sid="6eada3f0-x", id_="6eada3f0", started=1)
+        copy = bg(name="orchestrator-freeclass-reply-13", sid="938a76c1-x", id_="938a76c1", started=5, pid=101,
+                  cwd="/somewhere/else")
+        out = ("note: session 6eada3f0 is already running in the background, so this started a copy as 938a76c1. "
+               "`claude attach 6eada3f0` opens the original.\nbackgrounded · 6eada3f0 · orchestrator\n")
+        fake = FakeClaude([orig], launch_output=out, launched=copy)
+        line, sid = self.run_ensure(fake, now=1000.0)
+        self.assertEqual(sid, "938a76c1")
+        self.assertIn("938a76c1（名前 orchestrator-freeclass-reply-13）", self.log())
+        self.assertIn("写し", line)
+        self.assertIn("名前が orchestrator になっていない", line)
+        # 30 分後: 写しが動いていれば、何もしない（cwd が ~/hub でなくても、系譜で分かる）
+        fake2 = FakeClaude([orig, copy])
+        line, sid = self.run_ensure(fake2, now=1000.0 + 30 * 60)
+        self.assertEqual(fake2.launches(), [])
+        self.assertEqual(sid, "938a76c1")
+        # 写しが止まったら、元ではなく写し（いちばん新しい会話）を続ける
+        stopped = dict(copy)
+        stopped.pop("pid")
+        fake3 = FakeClaude([orig, stopped])
+        self.run_ensure(fake3, now=1000.0 + 60 * 60)
+        self.assertEqual(fake3.launches()[0][:5], ["--bg", "--resume", "938a76c1-x", "-n", "orchestrator"])
+
+    def test_starts_fresh_when_a_resumed_copy_died_again(self):
+        orig = bg(sid="orig-x", id_="0rig0001", started=1)
+        copy = bg(name="orchestrator", sid="copy-x", id_="c0py0001", started=5, pid=101, cwd=self.home)
+        self.run_ensure(FakeClaude([orig], launched=copy), now=1000.0)
+        stopped = dict(copy)
+        stopped.pop("pid")
+        fake = FakeClaude([orig, stopped])
+        self.run_ensure(fake, now=1000.0 + 60)
+        self.assertEqual(fake.launches()[0][:3], ["--bg", "-n", "orchestrator"])
+
+    def test_counts_orchestrator_copies_in_the_hub_made_before_the_lineage(self):
+        orig = bg(sid="6eada3f0-x", id_="6eada3f0", started=1)
+        copy = bg(name="orchestrator-freeclass-announce-13", sid="c49b-x", id_="c49b1212", started=5, pid=101,
+                  cwd=self.home)
+        fake = FakeClaude([orig, copy])
+        line, sid = self.run_ensure(fake)
+        self.assertEqual(fake.launches(), [])
+        self.assertEqual(sid, "c49b1212")
+
+    def test_does_not_count_a_worker_named_like_the_orchestrator(self):
+        worker = bg(name="orchestrator-docs", sid="w", id_="w1", pid=101, cwd=self.home / "workers/orchestrator-docs")
+        fake = FakeClaude([worker])
+        self.run_ensure(fake)
+        self.assertEqual(fake.launches()[0][:3], ["--bg", "-n", "orchestrator"])
+
+    def test_keeps_the_newest_of_several_live_copies_and_logs_the_others_once(self):
+        older = bg(name="orchestrator-a", sid="o", id_="938a76c1", started=5, pid=101, cwd=self.home)
+        newer = bg(name="orchestrator-b", sid="n", id_="c49b1212", started=9, pid=102, cwd=self.home)
+        fake = FakeClaude([older, newer])
+        line, sid = self.run_ensure(fake)
+        self.assertEqual(sid, "c49b1212")
+        self.assertEqual(fake.launches(), [])
+        self.assertIn("claude stop 938a76c1（名前 orchestrator-a）", line)
+        self.assertIn("claude stop 938a76c1", self.log())
+        self.run_ensure(FakeClaude([older, newer]))
+        self.assertEqual(self.log().count("claude stop 938a76c1"), 1)
+        # 片付いたら、また写しが増えたときにもう一度残す
+        self.run_ensure(FakeClaude([newer]))
+        self.run_ensure(FakeClaude([older, newer]))
+        self.assertEqual(self.log().count("claude stop 938a76c1"), 2)
+
+    def test_records_the_launched_session_in_the_lineage(self):
+        woke = bg(sid="abcd-full", id_="abcd1234", started=9, pid=101, cwd=self.home)
+        fake = FakeClaude([], launched=woke)
+        self.run_ensure(fake)
+        state = json.loads((self.home / "state/orchestrator-ensure.json").read_text())
+        self.assertEqual(state["lineage"][-1]["sessionId"], "abcd-full")
+        self.assertEqual(state["lineage"][-1]["name"], "orchestrator")
 
     def test_off_switch_keeps_it_stopped(self):
         (self.home / "state").mkdir(parents=True)

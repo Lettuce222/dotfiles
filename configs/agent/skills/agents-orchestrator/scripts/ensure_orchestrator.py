@@ -4,17 +4,29 @@
 lazygtd の TUI を開いたとき（fish の lazygtd 関数）、orchestrator コマンド、見張りの worker が呼ぶ。
 ユーザーは lazygtd を開くだけで、窓口が動いている状態にできる。
 
+窓口とみなすセッション（`claude agents --json --all` の行）:
+- 名前が orchestrator のもの
+- このスクリプトが起こした・続けたもの（state/orchestrator-ensure.json の lineage に sessionId と id を残す）。
+  `claude --bg --resume` は、元のセッションがまだ動いているとみなされると、新しい id の写しを作る。写しの
+  名前は元の名前のままにならないことがある（orchestrator-<話題> など）ので、名前だけでは見失う
+- 作業場所が ~/hub の background のセッションで、名前が `orchestrator-` で始まるもの（lineage を残す前に
+  できた写し。worker は ~/hub/workers/<名前> か worktree で動くので、ここには入らない）
+
 決め方（上から順に、当てはまったところで終わる）:
 1. ${AGENT_ORCHESTRATOR_HOME:-~/hub}/state/orchestrator-off があれば、何もしない（止めておきたいとき）
-2. 名前が orchestrator のセッションが動いていれば（`claude agents --json` の pid が生きている）、何もしない。
+2. background の窓口が動いていれば（pid が生きている）、何もしない。動いている写しが 2 つ以上あれば、
+   いちばん新しいもの（startedAt）を窓口とし、ほかの写しの id と名前と止め方をログに 1 回残す（自分では
+   止めない。会話の途中かもしれないため）。
    端末で動く窓口（kind interactive）が動いていれば、background の窓口は起こさない。同じ名前のセッションが
    2 つあると、worker や見張りの SendMessage がどちらに届くか決まらないため
-3. 止まった background の窓口があれば、いちばん新しいものを --resume で続ける（会話を引き継ぐ）。
+3. 止まった background の窓口があれば、いちばん新しいものを
+   `claude --bg --resume <sessionId> -n orchestrator` で続ける（会話を引き継ぎ、名前を orchestrator に保つ）。
    同じセッションを 15 分以内に続けたのにまた止まっていたら、続けても止まるとみなして 4 に進む
 4. 新しく起動する: cd ~/hub && claude --bg -n orchestrator --permission-mode auto /agents-orchestrator
 
 どちらも、続けた・起こした窓口に `/agents-orchestrator` を渡し、起動したときの手順（見張りの確かめ、
-lazygtd の知らせを待つ、状況の一覧）をやり直させる。
+lazygtd の知らせを待つ、状況の一覧）をやり直させる。起こしたあとに一覧を読み直して、起きたセッションの
+id と名前を lineage とログに残す。
 
 同時に呼ばれても 2 つ起こさないよう、state/orchestrator-ensure.lock で 1 つずつにする。したことは state/orchestrator-ensure.log に 1 行ずつ残す。
 
@@ -44,6 +56,9 @@ from typing import Callable, List, Optional, Tuple
 RESUME_RETRY_SECONDS = 15 * 60
 EXIT_UNAVAILABLE = 3
 ID_IN_OUTPUT = re.compile(r"·\s*([0-9a-f]{6,})\s*·")
+# 「note: session <id> is already running in the background, so this started a copy as <id>」
+COPY_IN_OUTPUT = re.compile(r"started a copy as\s+([0-9a-f]{6,})")
+LINEAGE_KEEP = 20
 
 Runner = Callable[[List[str], Path], Tuple[int, str]]
 
@@ -125,23 +140,87 @@ def log(state_dir: Path, line: str) -> None:
         pass
 
 
-def decide(sessions: List[dict], state: dict, name: str, now: float, alive=pid_alive) -> Tuple[str, Optional[dict]]:
-    """("running" | "interactive" | "resume" | "start", 対象のセッション) を返す。"""
-    mine = [s for s in sessions if s.get("name") == name]
-    live = [s for s in mine if alive(s.get("pid"))]
-    for s in sorted(live, key=lambda s: s.get("startedAt") or 0, reverse=True):
-        if s.get("kind") == "background":
-            return "running", s
+def lineage_of(state: dict) -> List[dict]:
+    entries = state.get("lineage")
+    return [e for e in entries if isinstance(e, dict)] if isinstance(entries, list) else []
+
+
+def is_orchestrator(s: dict, name: str, home: Path, lineage: List[dict]) -> bool:
+    """窓口のセッションか（名前、このスクリプトが起こした系譜、~/hub の orchestrator- の写し）。"""
+    if s.get("name") == name:
+        return True
+    if s.get("kind") != "background":
+        return False
+    for e in lineage:
+        if (e.get("sessionId") and e.get("sessionId") == s.get("sessionId")) or (e.get("id") and e.get("id") == s.get("id")):
+            return True
+    cwd = s.get("cwd")
+    return bool(str(s.get("name") or "").startswith(f"{name}-") and cwd and Path(cwd) == home)
+
+
+def newest_first(sessions: List[dict]) -> List[dict]:
+    return sorted(sessions, key=lambda s: s.get("startedAt") or 0, reverse=True)
+
+
+def decide(sessions: List[dict], state: dict, name: str, now: float, alive=pid_alive,
+           home: Optional[Path] = None) -> Tuple[str, Optional[dict], List[dict]]:
+    """("running" | "interactive" | "resume" | "start", 対象のセッション, ほかに動いている background の写し) を返す。"""
+    home = home or hub_home()
+    lineage = lineage_of(state)
+    mine = [s for s in sessions if is_orchestrator(s, name, home, lineage)]
+    live = newest_first([s for s in mine if alive(s.get("pid"))])
+    live_bg = [s for s in live if s.get("kind") == "background"]
+    if live_bg:
+        return "running", live_bg[0], live_bg[1:]
     if live:
-        return "interactive", live[0]
+        return "interactive", live[0], []
     stopped = [s for s in mine if s.get("kind") == "background" and s.get("sessionId")]
     if stopped:
-        last = max(stopped, key=lambda s: s.get("startedAt") or 0)
+        last = newest_first(stopped)[0]
         prev = state.get("resumed") or {}
         if prev.get("sessionId") == last["sessionId"] and now - float(prev.get("at") or 0) < RESUME_RETRY_SECONDS:
-            return "start", None
-        return "resume", last
-    return "start", None
+            return "start", None, []
+        # 続けたら写しとして起き、その写しもすぐ止まった: 続けても止まるとみなす
+        woke = lineage[-1] if lineage else {}
+        if woke.get("sessionId") == last["sessionId"] and now - float(woke.get("at") or 0) < RESUME_RETRY_SECONDS:
+            return "start", None, []
+        return "resume", last, []
+    return "start", None, []
+
+
+def describe(s: dict) -> str:
+    return f"{s.get('id')}（名前 {s.get('name')}）"
+
+
+def launched_session(out: str, before: List[dict], after: List[dict], home: Path,
+                     target: Optional[dict]) -> dict:
+    """起こしたセッションの行（id、sessionId、名前）。一覧で見つからなければ出力から id だけを拾う。"""
+    known = {s.get("sessionId") for s in before}
+    new = newest_first([s for s in after if s.get("sessionId") not in known
+                        and s.get("kind") == "background" and s.get("cwd") and Path(s["cwd"]) == home])
+    copy = COPY_IN_OUTPUT.search(out)
+    if copy:
+        for s in after:
+            if s.get("id") == copy.group(1):
+                return s
+        return {"id": copy.group(1)}
+    if new:
+        return new[0]
+    m = ID_IN_OUTPUT.search(out)
+    if m:
+        for s in after:
+            if s.get("id") == m.group(1):
+                return s
+        return {"id": m.group(1)}
+    return dict(target or {})
+
+
+def remember(state: dict, s: dict, now: float) -> None:
+    entry = {k: s[k] for k in ("id", "sessionId", "name") if s.get(k)}
+    if not entry:
+        return
+    entry["at"] = now
+    state["lineage"] = (lineage_of(state) + [entry])[-LINEAGE_KEEP:]
 
 
 def ensure(run: Runner = default_runner, home: Optional[Path] = None, dry_run: bool = False,
@@ -164,13 +243,24 @@ def ensure(run: Runner = default_runner, home: Optional[Path] = None, dry_run: b
         state_path = state_dir / "orchestrator-ensure.json"
         state = load_state(state_path)
         sessions = list_sessions(run, home)
-        what, target = decide(sessions, state, name, now, alive)
+        what, target, extras = decide(sessions, state, name, now, alive, home)
         if what == "running":
-            return f"background の窓口が動いている（{target.get('id')}）", target.get("id")
+            line = f"background の窓口が動いている: {describe(target)}"
+            if extras:
+                line += (f"。窓口の写しがほかにも {len(extras)} 個動いている。いちばん新しいものを窓口とする。"
+                         "ほかは止める: " + "、".join(f"claude stop {s.get('id')}（名前 {s.get('name')}）" for s in extras))
+            seen = sorted(str(s.get("id")) for s in extras)
+            if not dry_run and seen != state.get("extras", []):
+                if extras:
+                    log(state_dir, line)
+                state["extras"] = seen
+                save_state(state_path, state)
+            return line, target.get("id")
         if what == "interactive":
             return f"端末の窓口（pid {target.get('pid')}）が動いているので、background の窓口は起こさない", None
         if what == "resume":
-            args = ["--bg", "--resume", target["sessionId"], "--permission-mode", "auto", "/agents-orchestrator"]
+            args = ["--bg", "--resume", target["sessionId"], "-n", name, "--permission-mode", "auto",
+                    "/agents-orchestrator"]
         else:
             args = ["--bg", "-n", name, "--permission-mode", "auto", "/agents-orchestrator"]
         if dry_run:
@@ -180,14 +270,20 @@ def ensure(run: Runner = default_runner, home: Optional[Path] = None, dry_run: b
             line = f"窓口を起こせなかった（claude {' '.join(args)}: {out.strip()[:300]}）"
             log(state_dir, line)
             return line, None
-        m = ID_IN_OUTPUT.search(out)
-        sid = m.group(1) if m else (target or {}).get("id")
+        woke = launched_session(out, sessions, list_sessions(run, home), home, target)
+        woke.setdefault("name", name)  # 一覧に出ていなければ、付けた名前（-n）
+        sid = woke.get("id")
+        remember(state, woke, now)
         if what == "resume":
             state["resumed"] = {"sessionId": target["sessionId"], "at": now}
-            line = f"止まっていた background の窓口を続けた（{sid}）"
+            line = f"止まっていた background の窓口（{target.get('id')}）を続けた: {describe(woke)}"
+            if sid and sid != target.get("id"):
+                line += "。元のセッションが動いているとみなされ、写しとして起きた"
         else:
             state.pop("resumed", None)
-            line = f"background の窓口を起動した（{sid}）"
+            line = f"background の窓口を起動した: {describe(woke)}"
+        if woke.get("name") and woke.get("name") != name:
+            line += f"。名前が {name} になっていない（SendMessage の宛先と承認の記録は名前で結ぶ）"
         save_state(state_path, state)
         log(state_dir, line)
         return line, sid

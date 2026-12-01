@@ -219,8 +219,9 @@ Claude Code（2.1.322で確認）は、AskUserQuestionの選択肢のpreviewを�
 `agents-orchestrator`の`scripts/ensure_orchestrator.py`が、窓口が動いていなければ起こす。ユーザーはlazygtdを開くだけでよい。
 
 - 呼ぶもの: fishの`lazygtd`関数（仕事のlazygtd（`--db`なし）のTUIを開いたとき、選んだCLIがClaudeなら、裏で動かして出力は捨てる。`AGENT_ORCHESTRATOR_AUTOSTART=0`で止まる）、`orchestrator`コマンド、見張りのworker（30分ごと、監視時間帯の外でも）
-- 決め方: 名前が`orchestrator`のセッションが動いていれば（`claude agents --json --all`の`pid`が生きている）何もしない。端末の窓口が動いていれば、backgroundの窓口は起こさない。同じ名前のセッションは`claude --bg -n`で2つ作れてしまい、そのときSendMessageは送る側が前にやりとりしたほうに届くため（試して確かめた）。止まったbackgroundの窓口があれば、いちばん新しいものを`--resume`で続ける。同じセッションを15分以内に続けたのにまた止まっていれば、新しく起動する。どちらも`/agents-orchestrator`を渡して、起動したときの手順（見張りの確かめ、`lazygtd_events.py wait`、状況の一覧）をやり直させる
-- 同時に呼ばれても2つ起こさないよう、`~/hub/state/orchestrator-ensure.lock`で1つずつにする。したことは`~/hub/state/orchestrator-ensure.log`に残す。`~/hub/state/orchestrator-off`があれば何もしない（止めておきたいとき）
+- 窓口とみなすセッション: 名前が`orchestrator`のもの、`ensure_orchestrator.py`が起こした・続けたもの（`~/hub/state/orchestrator-ensure.json`の`lineage`にid・sessionId・名前を残す）、作業場所が`~/hub`で名前が`orchestrator-`で始まるbackgroundのもの。`claude --bg --resume`は、元のセッションがまだ動いているとみなすと新しいidの写しを作り（出力に`started a copy as <id>`）、`-n`を付けないと写しの名前が`orchestrator-<話題>`になることがある（2026年12月1日に見た）。名前だけで探すと見失い、見張りが呼ぶたびに元のセッションをまた続けて、窓口が増えた
+- 決め方: backgroundの窓口が動いていれば（`claude agents --json --all`の`pid`が生きている）何もしない。動いている写しが2つ以上あれば、いちばん新しいもの（`startedAt`）を窓口とし、ほかの写しのidと名前と`claude stop <id>`をログに1回残す（会話の途中かもしれないので、自分では止めない）。端末の窓口が動いていれば、backgroundの窓口は起こさない。同じ名前のセッションは`claude --bg -n`で2つ作れてしまい、そのときSendMessageは送る側が前にやりとりしたほうに届くため（試して確かめた）。止まったbackgroundの窓口があれば、いちばん新しいものを`--resume <sessionId> -n orchestrator`で続ける（名前を保つ）。同じセッションを15分以内に続けたのにまた止まっていれば、新しく起動する。どちらも`/agents-orchestrator`を渡して、起動したときの手順（見張りの確かめ、`lazygtd_events.py wait`、状況の一覧）をやり直させる
+- 同時に呼ばれても2つ起こさないよう、`~/hub/state/orchestrator-ensure.lock`で1つずつにする。したことは`~/hub/state/orchestrator-ensure.log`に残す。起こしたあとに一覧を読み直し、起きたセッションのidと名前をログに書く（名前が`orchestrator`にならなかったときは、そのことも書く）。`~/hub/state/orchestrator-off`があれば何もしない（止めておきたいとき）
 - `claude`は窓口のディレクトリで、`configs/fish/agent-env.fish`を読んだ子のfishから起動する（`orchestrator --terminal`と同じ環境）
 - 確かめたこと（2026年12月1日、Claude Code 2.1.333）: backgroundのセッションは、ターンを終えたあとでも、`run_in_background`のBashが終わると起こされる。backgroundのセッションにもcross-sessionのSendMessageが届く。AskUserQuestionはbackgroundのセッションでは`PermissionRequest`を通り、`approval-gate.py`が断る（backgroundの窓口にはlazygtdのdeskの問いで聞くよう、workerには「要判断」で報告するよう返す）
 - 承認: `approvals.py`と`approval-gate.py`は窓口を名前で見分けるので、backgroundの窓口でも記録を書け、記録を使える。確認ダイアログは出ず、`approval-gate.py`が断るので、承認はすべてlazygtdのTUIの承認の問いでもらう
@@ -247,6 +248,7 @@ Claude Code（2.1.322で確認）は、AskUserQuestionの選択肢のpreviewを�
 - `record <問いのID> <番号>`（か`--text`）: 窓口がAskUserQuestionで聞いた答えをlazygtdに書き、知らせ済みにする。もうTUIで答えてあれば終了コード3
 - 状態は`~/hub/state/lazygtd-events.json`に置く。初めて動かしたときは、今あるものを知らせ済みにし、何も出さない
 - lazygtdを読む`wait`は同時に1つだけ（`~/hub/state/lazygtd-events.json.wait.lock`をflockで持つ）。2つの`wait`が同時に読むと、出来事が片方にしか出ないため。同じセッションの`wait`がもう動いていれば、2つ目はそのことを1行出してすぐ終わる（終了コード5）。ほかのセッションの`wait`が動いていれば、それが終わるまで順番を待ってから読み始める（端末の窓口を閉じると、backgroundの窓口の`wait`が引き継ぐ）
+- 窓口のセッションが終わっても、`run_in_background`の`wait`は親のシェルごと残り、lockを持ち続けることがある（2026年12月1日に見た）。そのままだと、新しい窓口の`wait`は順番待ちのまま、出来事は終わったセッションの出力に出て消える。そこで、順番を待つ`wait`は60秒ごとに`claude agents --json --all`を読み、lockを持つ`wait`のセッションが一覧に無いか`pid`が無ければ、そのpidが`lazygtd_events.py wait`であることを`ps`で確かめてからSIGTERMで止め、引き継ぐ（`~/hub/state/lazygtd-events.log`に1行残す）。`state`（`done`など）では決めない。`done`でもプロセスが残るセッションがあるため。lockを持つ`wait`も、60秒ごとに自分のセッションが終わっていないか確かめ、終わっていれば次を読まずに何も出さずに終わる
 
 テストは`python3 -m unittest configs/agent/tests/test_lazygtd_events.py`で実行する。
 

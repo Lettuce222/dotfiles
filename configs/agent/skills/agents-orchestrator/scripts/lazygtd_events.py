@@ -28,7 +28,10 @@ Usage:
       終わる。lazygtd を続けて読めないときは、理由を 1 行出して終了コード 2 で終わる。
       lazygtd を読む wait は同時に 1 つだけ（state/lazygtd-events.json.wait.lock）。同じセッションの wait が
       もう動いていれば、そのことを 1 行出して、すぐに終了コード 5 で終わる。ほかのセッションの wait が
-      動いていれば、それが終わるまで順番を待ってから読み始める。
+      動いていれば、それが終わるまで順番を待ってから読み始める。ただし、lock を持つ wait のセッションが
+      もう終わっている（`claude agents --json --all` に動いているプロセスが無い）のに wait だけが残って
+      いれば、その wait を止めて（SIGTERM）lock を引き継ぐ。自分のセッションが終わった wait も、気づいたら
+      何も出さずに終わる。どちらも 60 秒ごとに確かめる。
   lazygtd_events.py forward ITEM
       項目のまだ届けていないユーザーの指示を、宛先（worker の名前か orchestrator）、送る文、届けたと記録する
       コマンドの JSON で出す。DB は変えない。届ける指示が無ければ、理由を出して終了コード 4。
@@ -42,7 +45,7 @@ Usage:
       もう lazygtd で答えてあれば、終了コード 3（`answer` で答えを読む）。承認・送信の確認の問いには、
       見送る（2）と直しの文だけを書ける（承認は TUI でだけ答えられる）。
 
-環境変数: LAZYGTD（実行ファイル、既定は PATH の lazygtd）、LAZYGTD_DB（DB のパス。CLI の --db に渡す。
+環境変数: LAZYGTD（実行ファイル、既定は PATH の lazygtd）、CLAUDE（claude の実行ファイル）、LAZYGTD_DB（DB のパス。CLI の --db に渡す。
 既定は lazygtd の仕事のプロフィール）、AGENT_ORCHESTRATOR_HOME。
 """
 
@@ -52,6 +55,8 @@ import fcntl
 import json
 import os
 import re
+import shutil
+import signal
 import sqlite3
 import subprocess
 import sys
@@ -68,8 +73,10 @@ EXIT_ANSWERED = 3
 EXIT_NO_ANSWER = 4
 EXIT_WAITING = 5
 FAILURES_BEFORE_GIVING_UP = 30
+SESSION_CHECK_SECONDS = 60.0
 
 Runner = Callable[[List[str]], Tuple[int, str, str]]
+SessionLister = Callable[[], Optional[List[dict]]]
 
 
 class LazygtdError(RuntimeError):
@@ -379,6 +386,92 @@ def poll(run: Runner = default_runner, db: Optional[Path] = None, path: Optional
         return lines
 
 
+# ---------------------------------------------------------------- セッション（wait の持ち主）
+
+
+def claude_sessions() -> Optional[List[dict]]:
+    """`claude agents --json --all` の一覧。読めなければ None（そのときは何も決めない）。"""
+    claude = os.environ.get("CLAUDE") or shutil.which("claude") or "claude"
+    try:
+        res = subprocess.run([claude, "agents", "--json", "--all"], capture_output=True, text=True,
+                             timeout=60, check=False)
+        data = json.loads(res.stdout) if res.returncode == 0 else None
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+    if not isinstance(data, list):
+        return None
+    return [a for a in data if isinstance(a, dict)]
+
+
+def pid_alive(pid) -> bool:
+    if not isinstance(pid, int) or pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def session_ended(session: Optional[str], sessions: Optional[List[dict]], alive=pid_alive) -> bool:
+    """セッションが終わっているか。一覧に無い、または動いているプロセス（pid）が無ければ終わっている。
+
+    state（done・stopped など）では決めない。done でもプロセスが残って次の指示を待つセッションがあるため。
+    一覧が読めない、セッションが分からないときは、終わっているとみなさない。
+    """
+    if not session or sessions is None:
+        return False
+    for s in sessions:
+        if s.get("sessionId") == session:
+            return not alive(s.get("pid"))
+    return True
+
+
+def is_waiter_process(pid) -> bool:
+    """pid が lazygtd_events.py の wait か（別のプロセスに pid が使い回されていないか）。"""
+    if not pid_alive(pid):
+        return False
+    try:
+        res = subprocess.run(["ps", "-o", "command=", "-p", str(pid)], capture_output=True, text=True,
+                             timeout=10, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    command = res.stdout.strip()
+    return "lazygtd_events.py" in command and " wait" in command
+
+
+def note(path: Path, line: str) -> None:
+    """wait の引き継ぎを state/lazygtd-events.log に 1 行残す（窓口への出力には出さない）。"""
+    stamp = time.strftime("%Y-%m-%d %H:%M:%S")
+    try:
+        with open(path.with_name("lazygtd-events.log"), "a", encoding="utf-8") as f:
+            f.write(f"{stamp} {line}\n")
+    except OSError:
+        pass
+
+
+def take_over_stale(path: Path, sessions: SessionLister, alive=pid_alive,
+                    is_waiter=is_waiter_process, kill=os.kill) -> bool:
+    """lock を持つ wait のセッションが終わっていれば、その wait を止める。止めたら True。"""
+    holder = read_waiter(waiter_lock_path(path))
+    pid = holder.get("pid")
+    if not isinstance(pid, int) or pid == os.getpid() or not holder.get("session"):
+        return False
+    if not session_ended(holder.get("session"), sessions(), alive):
+        return False
+    if not is_waiter(pid):
+        return False
+    try:
+        kill(pid, signal.SIGTERM)
+    except (ProcessLookupError, PermissionError):
+        return False
+    note(path, f"終わったセッション（{holder.get('session')}）の wait（pid {pid}）を止めて、lock を引き継ぐ"
+               f"（{os.environ.get('CLAUDE_CODE_SESSION_ID')}）")
+    return True
+
+
 def waiter_lock_path(path: Path) -> Path:
     return path.with_name(path.name + ".wait.lock")
 
@@ -397,7 +490,9 @@ def busy_line(holder: dict) -> str:
 
 
 def wait(run: Runner = default_runner, db: Optional[Path] = None, path: Optional[Path] = None,
-         interval: float = 10.0, timeout: float = 0.0, sleep=time.sleep, clock=time.monotonic) -> Tuple[int, List[str]]:
+         interval: float = 10.0, timeout: float = 0.0, sleep=time.sleep, clock=time.monotonic,
+         sessions: SessionLister = claude_sessions, alive=pid_alive, is_waiter=is_waiter_process,
+         kill=os.kill) -> Tuple[int, List[str]]:
     """同時に 1 つの wait だけが lazygtd を読む。
 
     2 つの wait が同時に読むと、出来事がどちらか一方にしか出ず、もう一方の窓口は知らせを取りこぼす
@@ -405,12 +500,16 @@ def wait(run: Runner = default_runner, db: Optional[Path] = None, path: Optional
     - 同じセッションの wait がもう動いていれば、すぐに EXIT_WAITING で終わる（2 つ目は要らない）
     - ほかのセッションの wait が動いていれば、それが終わるまで順番を待ち、終わったら引き継いで待つ。
       端末の窓口を閉じると、その wait も終わり、background の窓口の wait が知らせを受け始める
+    - 待っている間、lock を持つ wait のセッションが終わっていれば（窓口が done になったのに wait だけが
+      残った、など）、その wait を止めて引き継ぐ。止めないと、出来事が終わったセッションの出力に出て消える
+    - lock を持って読んでいる間に自分のセッションが終わったら、何も出さずに終わる（lock を残さない）
     """
     path = path or state_path()
     lock_path = waiter_lock_path(path)
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     me = os.environ.get("CLAUDE_CODE_SESSION_ID")
     start = clock()
+    checked = start
     with open(lock_path, "a+", encoding="utf-8") as lock:
         while True:
             try:
@@ -420,15 +519,21 @@ def wait(run: Runner = default_runner, db: Optional[Path] = None, path: Optional
                 holder = read_waiter(lock_path)
                 if me and holder.get("session") == me:
                     return EXIT_WAITING, [busy_line(holder)]
-                if timeout and clock() - start >= timeout:
+                t = clock()
+                if timeout and t - start >= timeout:
                     return 0, []
+                if t - checked >= SESSION_CHECK_SECONDS:
+                    checked = t
+                    if take_over_stale(path, sessions, alive, is_waiter, kill):
+                        continue
                 sleep(interval)
         lock.seek(0)
         lock.truncate()
         lock.write(json.dumps({"pid": os.getpid(), "session": os.environ.get("CLAUDE_CODE_SESSION_ID")}))
         lock.flush()
         try:
-            return _wait(run, db, path, interval, timeout, sleep, clock, start)
+            ended = (lambda: session_ended(me, sessions(), alive)) if me else (lambda: False)
+            return _wait(run, db, path, interval, timeout, sleep, clock, start, ended)
         finally:
             lock.seek(0)
             lock.truncate()
@@ -436,8 +541,9 @@ def wait(run: Runner = default_runner, db: Optional[Path] = None, path: Optional
 
 
 def _wait(run: Runner, db: Optional[Path], path: Path, interval: float, timeout: float,
-          sleep, clock, start: float) -> Tuple[int, List[str]]:
+          sleep, clock, start: float, ended: Callable[[], bool] = lambda: False) -> Tuple[int, List[str]]:
     failures = 0
+    checked = start
     while True:
         try:
             lines = poll(run, db, path)
@@ -449,8 +555,14 @@ def _wait(run: Runner, db: Optional[Path], path: Path, interval: float, timeout:
             lines = []
         if lines:
             return 0, lines
-        if timeout and clock() - start >= timeout:
+        t = clock()
+        if timeout and t - start >= timeout:
             return 0, []
+        if t - checked >= SESSION_CHECK_SECONDS:
+            checked = t
+            if ended():
+                # 出しても読むセッションがいない。次を読む前に（知らせ済みにせずに）終わり、lock を次の wait に渡す。
+                return 0, []
         sleep(interval)
 
 
