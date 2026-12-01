@@ -298,6 +298,67 @@ class EventsTest(unittest.TestCase):
                               sleep=lambda _: None, clock=lambda: next(ticks))
         self.assertEqual((code, lines), (0, []))
 
+    def hold_waiter(self, holder):
+        import fcntl
+        lock_path = ev.waiter_lock_path(self.state)
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        f = open(lock_path, "a+", encoding="utf-8")
+        self.addCleanup(f.close)
+        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        f.write(json.dumps(holder))
+        f.flush()
+        return f
+
+    def test_wait_queues_behind_another_session_and_takes_over(self):
+        # 端末の窓口と background の窓口が同時に読むと、出来事が片方にしか出ない
+        import fcntl
+        fake = FakeLazygtd([])
+        self.poll(fake)
+        fake.items.append(item(9, "inbox"))
+        held = self.hold_waiter({"pid": 4242, "session": "other-session"})
+        sleeps = []
+
+        def sleep(_):
+            sleeps.append(1)
+            # 順番を待っている間は lazygtd を読まない（出来事は待っている側に出る）
+            self.assertEqual(fake.calls, [])
+            if len(sleeps) == 3:
+                fcntl.flock(held, fcntl.LOCK_UN)  # 端末の窓口が閉じた
+
+        fake.calls.clear()
+        with mock.patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": "me"}):
+            code, lines = ev.wait(fake, self.db, self.state, interval=0, sleep=sleep)
+        self.assertEqual(code, 0)
+        self.assertEqual(len(sleeps), 3)
+        self.assertIn("#9", lines[0])
+
+    def test_queued_wait_times_out_quietly(self):
+        self.hold_waiter({"pid": 4242, "session": "other-session"})
+        ticks = iter([0, 5, 11])
+        with mock.patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": "me"}):
+            code, lines = ev.wait(FakeLazygtd([]), self.db, self.state, interval=0, timeout=10,
+                                  sleep=lambda _: None, clock=lambda: next(ticks))
+        self.assertEqual((code, lines), (0, []))
+
+    def test_wait_says_when_its_own_session_already_waits(self):
+        self.hold_waiter({"pid": 4242, "session": "me"})
+        with mock.patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": "me"}):
+            code, lines = ev.wait(FakeLazygtd([]), self.db, self.state, interval=0, sleep=lambda _: None)
+        self.assertEqual(code, ev.EXIT_WAITING)
+        self.assertIn("この窓口の wait がもう動いています", lines[0])
+
+    def test_wait_releases_the_waiter_lock_when_done(self):
+        fake = FakeLazygtd([])
+        self.poll(fake)
+        fake.items.append(item(9, "inbox"))
+        with mock.patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": "me"}):
+            code, _ = ev.wait(fake, self.db, self.state, interval=0, sleep=lambda _: None)
+            self.assertEqual(code, 0)
+            fake.items.append(item(10, "inbox"))
+            code, lines = ev.wait(fake, self.db, self.state, interval=0, sleep=lambda _: None)
+        self.assertEqual(code, 0)
+        self.assertIn("#10", lines[0])
+
     def test_worker_of(self):
         self.assertEqual(ev.worker_of({"instructions": "worker: impl-a.b_c\n本文"}), "impl-a.b_c")
         self.assertIsNone(ev.worker_of({"instructions": "本文\nworker: impl-x"}))

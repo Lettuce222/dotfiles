@@ -174,6 +174,12 @@ def is_background_orchestrator(entry):
 
 
 def orchestrator_guidance(tool_name, tool_input, why):
+    if tool_name == "AskUserQuestion":
+        return (
+            "background の窓口では AskUserQuestion に答える人がいないので、問いを止めました。"
+            "窓口のスキルの「background の窓口」のとおり、承認の要らない問いは lazygtd の desk の問い"
+            "（lazygtd question-import）で、承認は kind approval・send の問いで聞き、ターンを終えてください。"
+        )
     lines = [
         "background の窓口では確認ダイアログに答える人がいないので、この操作を止めました。",
         f"止めた操作: {shown(tool_name, tool_input)}",
@@ -197,6 +203,11 @@ def shown(tool_name, tool_input):
 
 
 def worker_guidance(tool_name, tool_input, why):
+    if tool_name == "AskUserQuestion":
+        return (
+            "worker は AskUserQuestion を使いません（ユーザーは worker の画面を見ていません）。"
+            "同じ問いと選択肢を「要判断」として窓口（orchestrator）に SendMessage で報告し、止まってください。"
+        )
     lines = [
         "worker では確認ダイアログに答える人がいないので、この操作を止めました。",
         f"止めた操作: {shown(tool_name, tool_input)}",

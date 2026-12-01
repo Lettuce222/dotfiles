@@ -7,6 +7,7 @@
   fish が無ければ飛ばす。
 """
 
+import json
 import os
 import shutil
 import subprocess
@@ -257,6 +258,18 @@ class SkillRulesTest(unittest.TestCase):
         self.assertIn("承認の問いは、panel-mode のあるなしに関わらず", panel)
         self.assertIn("lazygtd_events.py answer", panel)
 
+    def test_background_orchestrator_rules(self):
+        text = ORCH.read_text(encoding="utf-8")
+        section = text.split("## background の窓口", 1)[1].split("\n## ", 1)[0]
+        self.assertIn("ensure_orchestrator.py", section)
+        self.assertIn("claude --bg -n orchestrator --permission-mode auto /agents-orchestrator", section)
+        self.assertIn("AskUserQuestion を使わない", section)
+        self.assertIn("lazygtd の desk の問い", section)
+        self.assertIn("orchestrator-off", section)
+        # 見張りが窓口を起こし直す
+        watch = (SKILLS / "agents-watch" / "SKILL.md").read_text(encoding="utf-8")
+        self.assertIn("ensure_orchestrator.py", watch)
+
     def test_watch_marks_urgency(self):
         text = (SKILLS / "agents-watch" / "SKILL.md").read_text(encoding="utf-8")
         section = text.split("## 急ぎかどうか", 1)[1].split("\n## ", 1)[0]
@@ -269,7 +282,7 @@ class SkillRulesTest(unittest.TestCase):
 class LaunchTest(unittest.TestCase):
     """orchestrator は tmux を使わず、選んだ CLI を窓口のディレクトリで今のターミナルに開く。"""
 
-    def launch(self, provider):
+    def launch(self, provider, args=""):
         with tempfile.TemporaryDirectory() as home:
             assets = Path(home) / ".config/dotfiles-agent"
             assets.mkdir(parents=True)
@@ -293,7 +306,7 @@ class LaunchTest(unittest.TestCase):
                 "DOTFILES_AGENT": provider,
                 "AGENT_ORCHESTRATOR_HOME": str(hub),
             }
-            script = "source $argv[1]/agent.fish; source $argv[1]/orchestrator.fish; orchestrator"
+            script = f"source $argv[1]/agent.fish; source $argv[1]/orchestrator.fish; orchestrator {args}"
             result = subprocess.run(
                 ["fish", "--no-config", "-c", script, str(FISH_FN.parent)],
                 env=env, capture_output=True, text=True, timeout=30,
@@ -304,10 +317,125 @@ class LaunchTest(unittest.TestCase):
             self.assertEqual([Path(line).resolve() for line in lines[:2]], [hub.resolve()] * 2)
             return lines[2:]
 
-    def test_claude_opens_the_orchestrator_skill(self):
+    def test_claude_terminal_opens_the_orchestrator_skill(self):
         self.assertEqual(
-            self.launch("claude"), ["claude", "-n", "orchestrator", "--permission-mode", "auto", "/agents-orchestrator"]
+            self.launch("claude", "--terminal"),
+            ["claude", "-n", "orchestrator", "--permission-mode", "auto", "/agents-orchestrator"],
         )
+
+    def fake_claude_home(self, home, sessions="[]"):
+        root = Path(home)
+        assets = root / ".config/dotfiles-agent"
+        assets.mkdir(parents=True)
+        shutil.copy(ROOT / "configs/agent/select-cli.sh", assets)
+        shutil.copytree(SKILLS / "agents-orchestrator" / "scripts", assets / "skills/agents-orchestrator/scripts")
+        fish_conf = root / ".config/fish"
+        fish_conf.mkdir(parents=True)
+        (fish_conf / "agent-env.fish").write_text("set -gx ORCH_ENV_DIR (pwd)\n")
+        bin_dir = root / "bin"
+        bin_dir.mkdir()
+        (root / "sessions.json").write_text(sessions)
+        claude = bin_dir / "claude"
+        claude.write_text(
+            "#!/bin/sh\n"
+            'case "$1" in\n'
+            '  agents) cat "$HOME/sessions.json" ;;\n'
+            '  attach) printf "attach %s\\n" "$2" ;;\n'
+            '  *) printf "%s|%s|%s\\n" "$ORCH_ENV_DIR" "$(pwd)" "$*" >> "$HOME/launch.log"\n'
+            '     echo "backgrounded · abcd1234 · orchestrator" ;;\n'
+            "esac\n"
+        )
+        claude.chmod(0o755)
+        hub = root / "hub with spaces"
+        env = {
+            **os.environ,
+            "HOME": home,
+            "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+            "DOTFILES_AGENT": "claude",
+            "AGENT_ORCHESTRATOR_HOME": str(hub),
+        }
+        env.pop("CLAUDE", None)
+        env.pop("AGENT_ORCHESTRATOR_NAME", None)
+        return env, hub
+
+    def run_fish(self, env, script):
+        return subprocess.run(
+            ["fish", "--no-config", "-c", f"source $argv[1]/agent.fish; source $argv[1]/orchestrator.fish; {script}",
+             str(FISH_FN.parent)],
+            env=env, capture_output=True, text=True, timeout=30,
+        )
+
+    def test_claude_starts_a_background_orchestrator_and_attaches(self):
+        with tempfile.TemporaryDirectory() as home:
+            env, hub = self.fake_claude_home(home)
+            result = self.run_fish(env, "orchestrator")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout.splitlines(), ["attach abcd1234"])
+            launch = (Path(home) / "launch.log").read_text().splitlines()
+            self.assertEqual(len(launch), 1)
+            env_dir, cwd, args = launch[0].split("|")
+            self.assertEqual([Path(env_dir).resolve(), Path(cwd).resolve()], [hub.resolve()] * 2)
+            self.assertEqual(args, "--bg -n orchestrator --permission-mode auto /agents-orchestrator")
+
+    def test_claude_attaches_to_the_running_background_orchestrator(self):
+        sessions = json.dumps([{"name": "orchestrator", "kind": "background", "pid": os.getpid(),
+                                "id": "feed0001", "sessionId": "s", "startedAt": 1}])
+        with tempfile.TemporaryDirectory() as home:
+            env, _ = self.fake_claude_home(home, sessions)
+            result = self.run_fish(env, "orchestrator")
+            self.assertEqual(result.stdout.splitlines(), ["attach feed0001"])
+            self.assertFalse((Path(home) / "launch.log").exists())
+            # 動いている間は、端末の窓口を 2 つ目として開かない
+            result = self.run_fish(env, "orchestrator --terminal")
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("feed0001", result.stderr)
+            self.assertFalse((Path(home) / "launch.log").exists())
+
+    def run_lazygtd(self, home, env, args):
+        lazygtd = Path(home) / "bin" / "lazygtd"
+        lazygtd.write_text('#!/bin/sh\nprintf "lazygtd %s\\n" "$*"\n')
+        lazygtd.chmod(0o755)
+        fn = ROOT / "configs/fish/functions/lazygtd.fish"
+        return subprocess.run(
+            ["fish", "--no-config", "-c",
+             f"source $argv[1]/agent.fish; source {fn}; lazygtd {args}; sleep 0.1", str(FISH_FN.parent)],
+            env=env, capture_output=True, text=True, timeout=30,
+        )
+
+    def wait_for(self, path, seconds=10):
+        import time
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            if path.exists():
+                return True
+            time.sleep(0.1)
+        return False
+
+    def test_opening_the_lazygtd_tui_wakes_the_background_orchestrator(self):
+        with tempfile.TemporaryDirectory() as home:
+            env, _ = self.fake_claude_home(home)
+            result = self.run_lazygtd(home, env, "")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertTrue(self.wait_for(Path(home) / "launch.log"))
+            self.assertIn("--bg -n orchestrator", (Path(home) / "launch.log").read_text())
+
+    def test_lazygtd_cli_and_other_profiles_do_not_wake_it(self):
+        with tempfile.TemporaryDirectory() as home:
+            env, _ = self.fake_claude_home(home)
+            for args in ("list --json", "--db /tmp/x.sqlite3", "--demo"):
+                self.run_lazygtd(home, env, args)
+            self.run_lazygtd(home, {**env, "AGENT_ORCHESTRATOR_AUTOSTART": "0"}, "")
+            self.run_lazygtd(home, {**env, "DOTFILES_AGENT": "codex"}, "")
+            self.assertFalse(self.wait_for(Path(home) / "launch.log", seconds=2))
+
+    def test_claude_does_not_open_beside_a_terminal_orchestrator(self):
+        sessions = json.dumps([{"name": "orchestrator", "kind": "interactive", "pid": os.getpid(), "sessionId": "t"}])
+        with tempfile.TemporaryDirectory() as home:
+            env, _ = self.fake_claude_home(home, sessions)
+            result = self.run_fish(env, "orchestrator")
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("端末の窓口", result.stderr)
+            self.assertFalse((Path(home) / "launch.log").exists())
 
     def test_codex_gets_the_orchestrator_prompt(self):
         out = self.launch("codex")

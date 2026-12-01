@@ -194,7 +194,8 @@ Claude Code（2.1.322で確認）は、AskUserQuestionの選択肢のpreviewを�
 
 自前のコードをできるだけ持たずに、Claude Codeの`claude --bg`と`claude agents`だけで窓口を組む構成。
 
-- `orchestrator`コマンド（`configs/fish/functions/orchestrator.fish`）: 窓口（`claude -n orchestrator`）を`~/hub`（`AGENT_ORCHESTRATOR_HOME`で変更可）で、今のターミナル（Orcaのターミナルなど）に開く。tmuxと案件の一覧のペインは使わない（仕事の項目はlazygtdのTUIで見る）。窓口はauto modeで起動する。呼んだシェルのディレクトリと環境を変えないよう、子のfish（`--no-config`）で起動し、窓口のディレクトリに移ってから `configs/fish/agent-env.fish` を読み、mise と direnv（allow 済みの `.envrc`）の環境を取り込む。必要なら `AGENT_GH_WRAPPER_DIR` で独自の `gh` を指定できる。
+- 窓口は、backgroundのセッション（`claude --bg -n orchestrator --permission-mode auto /agents-orchestrator`、作業場所は`~/hub`。`AGENT_ORCHESTRATOR_HOME`で変更可）として常駐する。ユーザーが窓口のチャットを閉じても、lazygtdのTUIを開いているだけで、TUIの返事・問いと承認の問いの答え・「エージェントへ」の指示・inboxの新しい項目・workerの報告・見張りの知らせを窓口が受けて進める（下の「backgroundの窓口」）
+- `orchestrator`コマンド（`configs/fish/functions/orchestrator.fish`）: Claudeでは、backgroundの窓口が無ければ起こし、今のターミナル（Orcaのターミナルなど）に`claude attach <id>`で開く（←でagent view、Ctrl+Zでシェルへ戻る。窓口は動いたまま）。`orchestrator --terminal`は、前のように窓口（`claude -n orchestrator`）を今のターミナルで開く（backgroundの窓口が動いていれば断る）。CodexとほかのCLIは、窓口を今のターミナルで開く。tmuxと案件の一覧のペインは使わない（仕事の項目はlazygtdのTUIで見る）。窓口はauto modeで起動する。呼んだシェルのディレクトリと環境を変えないよう、子のfish（`--no-config`）で起動し、窓口のディレクトリに移ってから `configs/fish/agent-env.fish` を読み、mise と direnv（allow 済みの `.envrc`）の環境を取り込む。必要なら `AGENT_GH_WRAPPER_DIR` で独自の `gh` を指定できる。
 - `agents-orchestrator`（skill）: 窓口の決まり。起動時に`/agents-orchestrator`で読み込む。窓口は自分では作業せず、依頼ごとに`claude --bg -n <分類>-<対象>-<名前>`でworkerを起動する。リポジトリを変える作業は、ghqで探したリポジトリで`--worktree <worker名>`を付けて起動する（`<repo>/.claude/worktrees/<名前>`、ブランチ`worktree-<名前>`）。リポジトリに紐づかない作業は`~/hub/workers/<worker名>/`で起動する。依頼は「ゴール」「完了の条件」「やってよい範囲」で書き、1つのゴールは1人のworkerに調査から検証まで通しで任せる。起動したら`notify_when_idle`のSendMessageを送り、終わったworkerの続きは`--resume`で頼む。仕事の項目はlazygtdのCLIで読み書きし（書き込みには`--by orchestrator`）、話題は項目で答える（`lazygtd reply … --as agent`）。急ぎでないworkerの完了や見張りの知らせは項目への返事（未読で残る）に書くだけにし、「どうなった？」と聞かれたときに、未読の返事のある項目ごとにまとめて渡す。すぐに伝えるのは、期日がその日のもの、ユーザーの判断が無いとworkerが止まったままのもの、外に出す操作の承認待ちだけ
 - `agents-worker`（skill）: workerの決まり。窓口が依頼の先頭に`/agents-worker`を付けて読み込ませる。報告は窓口宛てに3行（1行目は「完了」「要判断」「送信の確認待ち」「ブロック」、2行目は「あなたの番:」、3行目は「資料:」のリンク）、workerはAskUserQuestionを使わない。人に判断を求めるときは、問いと選択肢（推奨を先頭に、選んだら何をするか）と資料のリンクを付けた「要判断」を窓口に送って止まる。承認の要らない判断は、同じ問いをlazygtdの問い（`lazygtd question-import`、kind `worker`）にも出し、報告に`lazygtd の問い: #<ID>`を書く。承認が要る実行をhookやauto modeに止められたときも、コマンドの全文と目的を付けた「要判断」を送り、承認が届いたら同じコマンドを実行し直す。それ以外で進めなくなったときは「ブロック」を送って止まる。取り消せる判断は推奨を選んで続け、`report.md`と完了の報告の「決めたこと」にまとめる。「要判断」で止まるのは、外に出す操作、取り消せない操作、依頼の前提が崩れたときだけ
 - `agents-thread`（skill）: `agents-worker`の古い名前。名前を変える前に起動したworkerや古い依頼の`/agents-thread`のために残し、読み込んだら`agents-worker`を読み込ませる。動いているworkerが片付いたら消す
@@ -212,6 +213,18 @@ Claude Code（2.1.322で確認）は、AskUserQuestionの選択肢のpreviewを�
 - workerの実行の承認: workerでは確認ダイアログを出さず、`approval-gate.py`が代わりに断る。workerはコマンドの全文と目的を付けた「要判断」を窓口に送り、窓口がAskUserQuestionで聞いて、承認されたらそのworker用の承認の記録を書いて返す。workerは同じコマンドを実行し直す。force push、共有のmainへのpush、ファイルの削除など、承認の表で承認が要るものもこの流れに乗せる
 - workerのブロック: 窓口は、どのworkerが何で止まったかをユーザーに伝える。止まった操作を代わりに実行しない。確認ダイアログが出たままのworker（`claude agents --json`の`waitingFor`）があれば、hookが動いていないので調べる
 - 状況の一覧: `claude agents --json`とworkerの報告を合わせて、「worker」「止まった理由」「あなたの番」「資料」の表にし、lazygtdの次の行動でユーザーの番のものと合わせて、次の行動を1件だけAskUserQuestionで提案する
+
+### backgroundの窓口
+
+`agents-orchestrator`の`scripts/ensure_orchestrator.py`が、窓口が動いていなければ起こす。ユーザーはlazygtdを開くだけでよい。
+
+- 呼ぶもの: fishの`lazygtd`関数（仕事のlazygtd（`--db`なし）のTUIを開いたとき、選んだCLIがClaudeなら、裏で動かして出力は捨てる。`AGENT_ORCHESTRATOR_AUTOSTART=0`で止まる）、`orchestrator`コマンド、見張りのworker（30分ごと、監視時間帯の外でも）
+- 決め方: 名前が`orchestrator`のセッションが動いていれば（`claude agents --json --all`の`pid`が生きている）何もしない。端末の窓口が動いていれば、backgroundの窓口は起こさない。同じ名前のセッションは`claude --bg -n`で2つ作れてしまい、そのときSendMessageは送る側が前にやりとりしたほうに届くため（試して確かめた）。止まったbackgroundの窓口があれば、いちばん新しいものを`--resume`で続ける。同じセッションを15分以内に続けたのにまた止まっていれば、新しく起動する。どちらも`/agents-orchestrator`を渡して、起動したときの手順（見張りの確かめ、`lazygtd_events.py wait`、状況の一覧）をやり直させる
+- 同時に呼ばれても2つ起こさないよう、`~/hub/state/orchestrator-ensure.lock`で1つずつにする。したことは`~/hub/state/orchestrator-ensure.log`に残す。`~/hub/state/orchestrator-off`があれば何もしない（止めておきたいとき）
+- `claude`は窓口のディレクトリで、`configs/fish/agent-env.fish`を読んだ子のfishから起動する（`orchestrator --terminal`と同じ環境）
+- 確かめたこと（2026年12月1日、Claude Code 2.1.333）: backgroundのセッションは、ターンを終えたあとでも、`run_in_background`のBashが終わると起こされる。backgroundのセッションにもcross-sessionのSendMessageが届く。AskUserQuestionはbackgroundのセッションでは`PermissionRequest`を通り、`approval-gate.py`が断る（backgroundの窓口にはlazygtdのdeskの問いで聞くよう、workerには「要判断」で報告するよう返す）
+- 承認: `approvals.py`と`approval-gate.py`は窓口を名前で見分けるので、backgroundの窓口でも記録を書け、記録を使える。確認ダイアログは出ず、`approval-gate.py`が断るので、承認はすべてlazygtdのTUIの承認の問いでもらう
+- テストは`python3 -m unittest configs/agent/tests/test_ensure_orchestrator.py configs/agent/tests/test_orchestrator.py`
 
 ### 仕事の項目（lazygtd）
 
@@ -232,6 +245,7 @@ Claude Code（2.1.322で確認）は、AskUserQuestionの選択肢のpreviewを�
 - `answer <問いのID>`: 問いの答えをJSONで出す。lazygtdのCLIに答えを読む口が無いので、DBを読むだけで開く（`mode=ro`）。承認や許可の問い、答えの無い問い、隠した問いは出さない（終了コード4）
 - `record <問いのID> <番号>`（か`--text`）: 窓口がAskUserQuestionで聞いた答えをlazygtdに書き、知らせ済みにする。もうTUIで答えてあれば終了コード3
 - 状態は`~/hub/state/lazygtd-events.json`に置く。初めて動かしたときは、今あるものを知らせ済みにし、何も出さない
+- lazygtdを読む`wait`は同時に1つだけ（`~/hub/state/lazygtd-events.json.wait.lock`をflockで持つ）。2つの`wait`が同時に読むと、出来事が片方にしか出ないため。同じセッションの`wait`がもう動いていれば、2つ目はそのことを1行出してすぐ終わる（終了コード5）。ほかのセッションの`wait`が動いていれば、それが終わるまで順番を待ってから読み始める（端末の窓口を閉じると、backgroundの窓口の`wait`が引き継ぐ）
 
 テストは`python3 -m unittest configs/agent/tests/test_lazygtd_events.py`で実行する。
 

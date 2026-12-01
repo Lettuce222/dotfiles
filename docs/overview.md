@@ -107,7 +107,7 @@ dotfiles/
 1. Ghostty（`configs/ghostty/`）を開くと、fish（`configs/fish/`）が起動する。`conf.d/00-init.fish`がmise・direnv・zoxideを有効にし、miseが`configs/mise/config.local.toml`のツール（fzf、rg、gh、tmux、lazygitなど）をPATHに載せる。
 2. tmux（`configs/tmux/`）はprefixが`Ctrl-Space`。Ghosttyで押すとKarabiner（`configs/karabiner/`）が英数キーも送り、IMEをオフにする。`prefix g`でlazygit、`prefix e`でnvim、`prefix p`でPRのURLからworktreeを開く。
 3. Claude Codeは`configs/claude/settings.json`で動きが決まる。tmuxのウィンドウ名に状態の印（🟡作業中、🔴確認待ち、🟢終わった）を付けるhook、外に出る文面を止めるhook、textlintのhookがここで配線される。hookの本体は`configs/agent/hooks/`にある。
-4. `orchestrator`コマンド（`configs/fish/functions/orchestrator.fish`）で、今のターミナルに窓口（`claude -n orchestrator`）を開く。窓口は依頼ごとにbackgroundのworker（`claude --bg`）を起こし、見張りのworker`chore-hub-watch`が30分ごとにGitHubとSlackを読む。リポジトリを変えるworkerはそのリポジトリのworktreeで、ほかは`~/hub/workers/<worker名>/`で動く。決まりは`configs/agent/skills/`の`agents-orchestrator`・`agents-worker`・`agents-watch`の3つのskill。
+4. 窓口（`claude --bg -n orchestrator`）はbackgroundで常駐し、lazygtdのTUIを開いたとき（`configs/fish/functions/lazygtd.fish`）や見張りのworkerが、止まっていれば起こす。窓口と話すときは`orchestrator`コマンド（`configs/fish/functions/orchestrator.fish`）で今のターミナルにattachする。窓口は依頼ごとにbackgroundのworker（`claude --bg`）を起こし、見張りのworker`chore-hub-watch`が30分ごとにGitHubとSlackを読む。リポジトリを変えるworkerはそのリポジトリのworktreeで、ほかは`~/hub/workers/<worker名>/`で動く。決まりは`configs/agent/skills/`の`agents-orchestrator`・`agents-worker`・`agents-watch`の3つのskill。
    Codexを選んだマシンでは、`orchestrator`がCodexを窓口として開く。委任はCodexのサブエージェントを使う。
 5. 画面に出たリンク（OSC 8）をtmuxでクリックすると`configs/tmux/scripts/open-link.sh`が開く。`.md`はpopupのleaf、ほかのテキストはpopupのnvim、フォルダはFinder。
 6. ウィンドウの配置はHammerspoon（`configs/hammerspoon/`）が`Alt`系のキーで行う。
@@ -139,7 +139,7 @@ Claude CodeとCodexに読ませる指示・skill、Claude専用hook。配線と�
 
 | skill | いつ使うか | 付属のスクリプト |
 | --- | --- | --- |
-| `configs/agent/skills/agents-orchestrator/` | 窓口が起動時に読む。依頼を自分で作業せずゴール単位でworkerに任せる、仕事の項目をlazygtdのCLIで持つ（話題は項目で答える、ユーザーの番・待ち・資料の書き方、workerと項目の結び）、急ぎでない知らせを項目への返事にためて聞かれたときにまとめて渡す、承認の要る操作、用が済んだworkerを聞かずに`claude rm`で片付けて続きは新しいworkerに項目の資料から始めさせること | `scripts/lazygtd_events.py`: lazygtdの動き（inboxの新しい項目、ユーザーの返事、workerの決まっていないagentの項目、TUIでの問いの答え）を窓口に知らせる。窓口がbackgroundのBashで`wait`を動かし、出来事が出たら1種類1行で出して終わる。`forward`は「エージェントへ」の発言をworkerへそのまま渡す文と届けたと記録するコマンドを出し、`answer`は問いの答えをDBから読むだけで出し、`record`は窓口で聞いた答えをlazygtdに書く。`scripts/gtd.py`: lazygtdに移す前のhub v2の項目（`~/hub/gtd/items/<id>.md`）を読むだけの口（`json`・`show`） |
+| `configs/agent/skills/agents-orchestrator/` | 窓口が起動時に読む。依頼を自分で作業せずゴール単位でworkerに任せる、仕事の項目をlazygtdのCLIで持つ（話題は項目で答える、ユーザーの番・待ち・資料の書き方、workerと項目の結び）、急ぎでない知らせを項目への返事にためて聞かれたときにまとめて渡す、承認の要る操作、用が済んだworkerを聞かずに`claude rm`で片付けて続きは新しいworkerに項目の資料から始めさせること | `scripts/ensure_orchestrator.py`: backgroundの窓口が動いていなければ、止まった窓口を`--resume`で続けるか新しく起動する（端末の窓口が動いていれば起こさない）。`scripts/lazygtd_events.py`: lazygtdの動き（inboxの新しい項目、ユーザーの返事、workerの決まっていないagentの項目、TUIでの問いの答え）を窓口に知らせる。窓口がbackgroundのBashで`wait`を動かし、出来事が出たら1種類1行で出して終わる。`forward`は「エージェントへ」の発言をworkerへそのまま渡す文と届けたと記録するコマンドを出し、`answer`は問いの答えをDBから読むだけで出し、`record`は窓口で聞いた答えをlazygtdに書く。`scripts/gtd.py`: lazygtdに移す前のhub v2の項目（`~/hub/gtd/items/<id>.md`）を読むだけの口（`json`・`show`） |
 | `configs/agent/skills/agents-worker/` | 窓口が起こしたworkerが読む。ゴールを通しで進め、取り消せる判断は推奨で決めて「決めたこと」にまとめること、報告の形（完了・要判断・送信の確認待ち・ブロック）、AskUserQuestionを使わないこと、署名つきのコミットの決まり（署名を外さず、止まったら報告する）、すぐ片付けられても続けられるよう報告と成果物を`~/hub/workers/<worker名>/report.md`に残すこと | なし |
 | `configs/agent/skills/agents-thread/` | `agents-worker`の古い名前。名前を変える前に起動したworkerや古い依頼の`/agents-thread`のために互換の別名として残し、読み込むと`agents-worker`に従わせる。動いているworkerが片付いたら消す | なし |
 | `configs/agent/skills/agents-watch/` | 見張りのworkerが30分ごとに読む。GitHubのレビュー依頼・自分のPRの動き、Slackのメンションを、急ぎかどうかを付けて窓口へ知らせる。lazygtdの連絡待ちのPRが閉じていたら、項目を次の行動に戻す | `scripts/watch.py`: `gh api graphql`で読むだけ。知らせ済みの記録。`waiting`はlazygtdの連絡待ちの`watch`のPRを読み、すべて閉じたものを`lazygtd watch-resolve`で戻す |
@@ -183,10 +183,11 @@ Claude CodeとCodexに読ませる指示・skill、Claude専用hook。配線と�
 | `configs/agent/tests/test_agent_ui_guard.py` | `agent-ui-guard.py`と、`approval-gate.py`がその呼び出しの記録を使わないこと |
 | `configs/agent/tests/test_ask_preview_guard.py` | `ask-preview-guard.py` |
 | `configs/agent/tests/test_gtd.py` | `gtd.py`（読むだけの`json`・`show`と、書き込みのコマンドが無いこと） |
-| `configs/agent/tests/test_lazygtd_events.py` | `lazygtd_events.py`（作りもののlazygtdとDBで知らせの判定。lazygtdがPATHにあれば、一時のDBで本物のCLIも通す） |
+| `configs/agent/tests/test_lazygtd_events.py` | `lazygtd_events.py`（作りもののlazygtdとDBで知らせの判定、`wait`が同時に1つだけ読むこと。lazygtdがPATHにあれば、一時のDBで本物のCLIも通す） |
+| `configs/agent/tests/test_ensure_orchestrator.py` | `ensure_orchestrator.py`（動いている・端末の窓口・止まった窓口・続けてもすぐ止まる・止めてあるときの扱い） |
 | `configs/agent/tests/test_agents_watch.py` | `watch.py`（lazygtdの連絡待ちの扱いも） |
 | `configs/agent/tests/test_md_to_gdocs.py` | `md_to_gdocs.py` |
-| `configs/agent/tests/test_orchestrator.py` | `orchestrator`が開くCLIと引数・ディレクトリ、workerがAskUserQuestionを使わないこと、workerのコミットの決まり、`agents-thread`が`agents-worker`に回すこと、スキルが消した仕組み（`gtd.py`の書き込み・`cases.py`・`asks.py`・デスク）に戻らずlazygtdを使うこと |
+| `configs/agent/tests/test_orchestrator.py` | `orchestrator`が開くCLIと引数・ディレクトリ（Claudeではbackgroundの窓口を起こしてattachする）、lazygtdのTUIを開くとbackgroundの窓口を起こすこと、workerがAskUserQuestionを使わないこと、workerのコミットの決まり、`agents-thread`が`agents-worker`に回すこと、スキルが消した仕組み（`gtd.py`の書き込み・`cases.py`・`asks.py`・デスク）に戻らずlazygtdを使うこと |
 
 `~/hub/`（窓口の作業場所、リポジトリに紐づかないworkerの作業場所`~/hub/workers/`、承認の記録、見張りと知らせの状態、lazygtdに移す前の案件と項目の保存）と、lazygtdのDB（仕事の項目）はdotfilesの外にあり、追跡しない。前の窓口（hub、hub-dash）は消してあり、中身はtag `hub-v1-20261104`で見られる。
 
@@ -226,8 +227,8 @@ Claude Code本体の設定。skillやhookの本体は`configs/agent/`に置く�
 | 関数 | 何をするか |
 | --- | --- |
 | `configs/fish/functions/agent.fish` | 選択中のCLIを起動する。`agent --which`で選択を表示 |
-| `configs/fish/functions/orchestrator.fish` | 窓口を今のターミナルで開く（[普段の使われ方](#普段の使われ方)の4） |
-| `configs/fish/functions/lazygtd.fish` | lazygtdをTUIで開くときだけ`--on-approval ~/.claude/hooks/lazygtd-approval.py`を足す（lazygtdが知っていれば） |
+| `configs/fish/functions/orchestrator.fish` | Claudeではbackgroundの窓口を起こして今のターミナルにattachする。`--terminal`とほかのCLIは窓口を今のターミナルで開く（[普段の使われ方](#普段の使われ方)の4） |
+| `configs/fish/functions/lazygtd.fish` | lazygtdをTUIで開くときだけ`--on-approval ~/.claude/hooks/lazygtd-approval.py`を足す（lazygtdが知っていれば）。仕事のlazygtdのTUIなら、裏で`ensure_orchestrator.py`を動かしてbackgroundの窓口を起こす |
 | `configs/fish/functions/cd.fish`、`configs/fish/functions/code.fish` | 引数なしなら`ghq list`をfzfで選んで移る、VS Codeで開く |
 | `configs/fish/functions/cw.fish` | ghqのリポジトリを`--add-dir`で足して Claude または Codex を起動 |
 | `configs/fish/functions/td.fish` | 今のフォルダ名でtmux sessionを作って移る |
@@ -426,6 +427,7 @@ git tag -f reviewed origin/main
 - 2026年11月9日〜11月10日: 案件の一覧にworkerの状態とTODOの急ぐ順を出し、tmuxのリンクで`.md`をleafで開くようにした。miseの設定を`config.local.toml`へ、gitのglobalのignoreを`ignore.shared`からの生成へ移した。SlackやPRのスレッドと紛らわしいので、backgroundのエージェントの呼び方を「スレッド」から「worker」に改め、skillを`agents-worker`（`agents-thread`は互換の別名）、`approvals.py`の`--thread`を`--worker`、作業場所を`~/hub/workers/`にした。
 - 2026年11月11日: workerにゴール単位で任せて数時間続けさせるようにした。workerは取り消せる判断を推奨で決めて「決めたこと」にまとめ、窓口は急ぎでない知らせを案件にためて「どうなった？」で案件ごとに渡す。見張りは知らせに急ぎかどうかを付ける。
 - 2026年11月30日: 仕事の項目をlazygtdに移し、窓口・worker・見張りはlazygtdのCLIで項目と問いを扱うようにした。窓口への知らせは`lazygtd_events.py`に替え、OrcaのHub (local)（デスク、知らせ、カード）、`cases.py`、`asks.py`、`gtd-lint.py`と`gtd.py`の書き込みを消した。
+- 2026年12月1日: 窓口をbackgroundのセッションとして常駐させた。lazygtdのTUIを開いたときと見張りが`ensure_orchestrator.py`で窓口を起こし、`orchestrator`はattachする。`lazygtd_events.py wait`は同時に1つだけ読むようにした。
 
 ## このページを保つ
 

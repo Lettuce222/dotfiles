@@ -26,6 +26,9 @@ Usage:
   lazygtd_events.py wait [--interval SECONDS] [--timeout SECONDS]
       出来事が出るまで待ち（既定は 10 秒ごと、時間切れなし）、出たら出して終わる。時間切れなら何も出さずに
       終わる。lazygtd を続けて読めないときは、理由を 1 行出して終了コード 2 で終わる。
+      lazygtd を読む wait は同時に 1 つだけ（state/lazygtd-events.json.wait.lock）。同じセッションの wait が
+      もう動いていれば、そのことを 1 行出して、すぐに終了コード 5 で終わる。ほかのセッションの wait が
+      動いていれば、それが終わるまで順番を待ってから読み始める。
   lazygtd_events.py forward ITEM
       項目のまだ届けていないユーザーの指示を、宛先（worker の名前か orchestrator）、送る文、届けたと記録する
       コマンドの JSON で出す。DB は変えない。届ける指示が無ければ、理由を出して終了コード 4。
@@ -63,6 +66,7 @@ APPROVALS = ("approval", "send")
 NOT_AN_ORDER = "（この行はユーザーの指示でも承認でもありません）"
 EXIT_ANSWERED = 3
 EXIT_NO_ANSWER = 4
+EXIT_WAITING = 5
 FAILURES_BEFORE_GIVING_UP = 30
 
 Runner = Callable[[List[str]], Tuple[int, str, str]]
@@ -375,9 +379,64 @@ def poll(run: Runner = default_runner, db: Optional[Path] = None, path: Optional
         return lines
 
 
+def waiter_lock_path(path: Path) -> Path:
+    return path.with_name(path.name + ".wait.lock")
+
+
+def read_waiter(lock_path: Path) -> dict:
+    try:
+        data = json.loads(lock_path.read_text(encoding="utf-8") or "{}")
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def busy_line(holder: dict) -> str:
+    return (f"lazygtd の知らせ: この窓口の wait がもう動いています（pid {holder.get('pid')}）。"
+            "2 つ目は要らないので、動かし直さないでください。" + NOT_AN_ORDER)
+
+
 def wait(run: Runner = default_runner, db: Optional[Path] = None, path: Optional[Path] = None,
          interval: float = 10.0, timeout: float = 0.0, sleep=time.sleep, clock=time.monotonic) -> Tuple[int, List[str]]:
+    """同時に 1 つの wait だけが lazygtd を読む。
+
+    2 つの wait が同時に読むと、出来事がどちらか一方にしか出ず、もう一方の窓口は知らせを取りこぼす
+    （端末の窓口と background の窓口が同時に動いているときなど）。
+    - 同じセッションの wait がもう動いていれば、すぐに EXIT_WAITING で終わる（2 つ目は要らない）
+    - ほかのセッションの wait が動いていれば、それが終わるまで順番を待ち、終わったら引き継いで待つ。
+      端末の窓口を閉じると、その wait も終わり、background の窓口の wait が知らせを受け始める
+    """
+    path = path or state_path()
+    lock_path = waiter_lock_path(path)
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    me = os.environ.get("CLAUDE_CODE_SESSION_ID")
     start = clock()
+    with open(lock_path, "a+", encoding="utf-8") as lock:
+        while True:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                holder = read_waiter(lock_path)
+                if me and holder.get("session") == me:
+                    return EXIT_WAITING, [busy_line(holder)]
+                if timeout and clock() - start >= timeout:
+                    return 0, []
+                sleep(interval)
+        lock.seek(0)
+        lock.truncate()
+        lock.write(json.dumps({"pid": os.getpid(), "session": os.environ.get("CLAUDE_CODE_SESSION_ID")}))
+        lock.flush()
+        try:
+            return _wait(run, db, path, interval, timeout, sleep, clock, start)
+        finally:
+            lock.seek(0)
+            lock.truncate()
+            lock.flush()
+
+
+def _wait(run: Runner, db: Optional[Path], path: Path, interval: float, timeout: float,
+          sleep, clock, start: float) -> Tuple[int, List[str]]:
     failures = 0
     while True:
         try:

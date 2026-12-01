@@ -386,6 +386,22 @@ class ApprovalTest(unittest.TestCase):
         self.approve("bash", "--command", cmd)
         self.assertEqual(self.permission(self.gate("permission", {"command": cmd}, session=BG_ORCH)), "allow")
 
+    def test_ask_user_question_in_the_background_points_to_lazygtd(self):
+        # background のセッションでは AskUserQuestion も PermissionRequest を通り、答える人がいない
+        ask = {"questions": [{"question": "どちらにしますか", "header": "試験",
+                              "options": [{"label": "A", "description": "a"}, {"label": "B", "description": "b"}],
+                              "multiSelect": False}]}
+        r = self.gate("permission", ask, tool_name="AskUserQuestion", session=BG_ORCH)
+        self.assertEqual(self.permission(r), "deny")
+        message = json.loads(r.stdout)["hookSpecificOutput"]["decision"]["message"]
+        self.assertIn("lazygtd の desk の問い", message)
+        self.assertNotIn("1 文字も変えずに", message)
+        r = self.gate("permission", ask, tool_name="AskUserQuestion", session=WORKER)
+        self.assertEqual(self.permission(r), "deny")
+        self.assertIn("「要判断」", json.loads(r.stdout)["hookSpecificOutput"]["decision"]["message"])
+        # 端末の窓口では今までどおりダイアログを出す
+        self.assertIsNone(self.permission(self.gate("permission", ask, tool_name="AskUserQuestion", session=ORCH)))
+
     def test_no_session_runs_the_tui_approval_hook(self):
         for cmd in (
             "~/.claude/hooks/lazygtd-approval.py < q.json",

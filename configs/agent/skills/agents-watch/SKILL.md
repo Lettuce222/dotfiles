@@ -12,13 +12,15 @@ description: 窓口（orchestrator）が起動する見張りの worker chore-hu
 ## 守ること
 
 - GitHub・Slack は読むだけ。書き込まない（投稿、リアクション、既読、レビュー、ラベルなど）。見つけた出来事に自分で手を付けない。手を付けるかどうかは窓口が決める。
-- ローカルで書き換えてよいのは、`~/hub/state/` の見張りの状態（`watch.py` が書くもの）と、lazygtd の連絡待ちの項目（下の手順 4）だけ。lazygtd は、解けた連絡待ちを次の行動に戻すことだけに使い、項目を足したり、題名や本文を書き換えたりしない。lazygtd への書き込みには `--by chore-hub-watch` を付ける。
+- 窓口を起こすのは、手順 0 の `ensure_orchestrator.py` だけ。窓口を自分で `claude --bg` で起動したり、`claude rm`・`claude stop` で触ったりしない。
+- ローカルで書き換えてよいのは、`~/hub/state/` の見張りの状態（`watch.py` と `ensure_orchestrator.py` が書くもの）と、lazygtd の連絡待ちの項目（下の手順 4）だけ。lazygtd は、解けた連絡待ちを次の行動に戻すことだけに使い、項目を足したり、題名や本文を書き換えたりしない。lazygtd への書き込みには `--by chore-hub-watch` を付ける。
 - ローカルに残すのは、出来事の key、リンク、1 行の要点だけ。Slack の本文や PR の差分を写さない。
 - 新しい出来事も lazygtd の変化も無ければ、窓口に何も送らない。
 - 失敗しても自分で直さない。同じ失敗が 3 回続いたら、窓口に「ブロック」として 1 度だけ知らせる。
 
 ## 1 回の手順
 
+0. `python3 ~/.claude/skills/agents-orchestrator/scripts/ensure_orchestrator.py` を実行する（監視時間帯の外でも）。background の窓口が止まっていれば、続けるか起こし直す。出力が「起動した」「続けた」でも、窓口には知らせない（起きた窓口が見張りを確かめる）。「起こせなかった」が 3 回続いたら、手順 6 の知らせに 1 行足す（窓口が止まっていれば、届くのは起きたあと）。
 1. `python3 ~/.claude/skills/agents-watch/scripts/watch.py hours` を実行する。終了コードが 0 でなければ（監視時間帯の外）、何もせずに終わる。
 2. GitHub: `python3 ~/.claude/skills/agents-watch/scripts/watch.py prs` を実行する。新しい出来事が JSON Lines で出る。出たものは、もう記録済み。
    - `review_request`: 自分が名指しで頼まれたレビュー（チーム・CODEOWNERS 経由は除く）。head が変わるとまた出る
