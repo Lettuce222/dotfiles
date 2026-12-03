@@ -3,7 +3,8 @@
 
 Targets:
   - MCP tools whose input carries prose under body-like keys (Slack messages,
-    issue/PR comments, page bodies, ...).
+    issue/PR comments, page bodies, ...). A body-like key may hold an object
+    whose `value` is the prose (Confluence: body {"format": ..., "value": ...}).
   - Bash commands that run a gh write: `gh pr create|comment|review|merge|
     ready|edit|close|reopen`, `gh issue create|comment|edit|close|reopen`, and
     `gh api` calls that are not plain reads. gh may be called by path.
@@ -65,16 +66,33 @@ DATE = re.compile(
 )
 
 
-def collect_prose(node, out):
+def is_prose(key, value, in_prose=False):
+    """A string under a body-like key, or the `value` of an object under one."""
+    return isinstance(value, str) and (PROSE_KEY.match(key) or (in_prose and key == "value"))
+
+
+def collect_prose(node, out, in_prose=False):
     if isinstance(node, dict):
         for k, v in node.items():
-            if isinstance(v, str) and PROSE_KEY.match(k):
+            if is_prose(k, v, in_prose):
                 out.append(v)
             else:
-                collect_prose(v, out)
+                collect_prose(v, out, bool(PROSE_KEY.match(k)) and isinstance(v, dict))
     elif isinstance(node, list):
         for v in node:
             collect_prose(v, out)
+
+
+def elide_prose(node, in_prose=False):
+    """A copy of node with the prose strings replaced by <本文>."""
+    if isinstance(node, dict):
+        return {
+            k: "<本文>" if is_prose(k, v, in_prose) else elide_prose(v, bool(PROSE_KEY.match(k)) and isinstance(v, dict))
+            for k, v in node.items()
+        }
+    if isinstance(node, list):
+        return [elide_prose(v) for v in node]
+    return node
 
 
 def read_file(path):
@@ -298,9 +316,9 @@ def mcp_destination(tool, tin):
     """The MCP tool and its non-prose fields (channel, thread, issue key, ...)."""
     lines = [f"ツール: {tool}"]
     for k, v in tin.items():
-        if isinstance(v, str) and PROSE_KEY.match(k):
+        if is_prose(k, v):
             continue
-        shown = v if isinstance(v, str) else json.dumps(v, ensure_ascii=False)
+        shown = v if isinstance(v, str) else json.dumps(elide_prose(v, bool(PROSE_KEY.match(k))), ensure_ascii=False)
         lines.append(f"{k}: {cut(shown, FIELD_LIMIT)}")
     return "\n".join(lines)
 

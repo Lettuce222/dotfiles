@@ -166,6 +166,22 @@ class GuardTest(unittest.TestCase):
         )
         self.assertAsk(self.bash(command))
 
+    def test_nested_body_value_is_checked_and_shown(self):
+        page = {"cloudId": "c1", "title": "議事録", "body": {"format": "markdown", "value": "11/4 に ABC-12 を直す"}}
+        r = self.run_hook(page, tool_name="mcp__atlassian__createConfluenceContent")
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("ABC-12", r.stderr)
+        self.assertIn("11/4", r.stderr)
+        page["body"]["value"] = "ページの本文です。"
+        r = self.run_hook(page, tool_name="mcp__atlassian__createConfluenceContent")
+        self.assertAsk(r)
+        why = json.loads(r.stdout)["hookSpecificOutput"]["permissionDecisionReason"]
+        self.assertIn('body: {"format": "markdown", "value": "<本文>"}', why)
+        self.assertIn("ページの本文です。", why)
+
+    def test_value_outside_a_body_is_not_prose(self):
+        self.assertPass(self.run_hook({"filter": {"value": "11/4"}}, tool_name="mcp__x__search"))
+
     def test_mcp_without_prose_passes(self):
         self.assertPass(self.run_hook({"query": "x"}, tool_name="mcp__slack__search"))
 

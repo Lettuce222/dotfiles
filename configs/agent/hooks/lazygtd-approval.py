@@ -17,7 +17,10 @@ The question's `action`:
   {"type": "mcp", "tool": "mcp__…", "params": {…}, "body_key": "text",
    "worker": null | "<worker name>"}
       Calls the MCP tool with `params` and, if the question has a draft, the
-      draft as the `body_key` argument.
+      draft as the `body_key` argument. `body_key` may be a dotted path into
+      nested objects; params then holds the rest of them:
+        {"params": {"cloudId": "…", "body": {"format": "markdown"}}, "body_key": "body.value"}
+      approves body {"format": "markdown", "value": <draft>} (approvals.py).
 
   Without `action`, a question with a command is {"type": "bash", "worker": null}.
   `worker` null means the orchestrator runs it. A worker name need not be

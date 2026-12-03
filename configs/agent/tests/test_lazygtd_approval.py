@@ -201,6 +201,27 @@ class RecordTest(unittest.TestCase):
         ]):
             self.assertEqual(self.run_hook(self.question(question=40 + i, **{**send, **bad}))[0], 1, bad)
 
+    def test_an_mcp_send_with_a_nested_body(self):
+        # Confluence のページ作成: 本文は body.value、format は params の body に書く
+        tool = "mcp__plugin_brucke_brucke-atlassian__createConfluenceContent"
+        params = {"cloudId": "c1", "parent": {"spaceId": "123"}, "contentType": "page", "title": "議事録",
+                  "body": {"format": "markdown"}}
+        action = {"type": "mcp", "tool": tool, "params": params, "body_key": "body.value", "worker": None}
+        send = dict(kind="send", destination="Confluence", draft_path=str(self.draft), draft_sha256=self.digest,
+                    command=None, action=action)
+        code, err = self.run_hook(self.question(**send))
+        self.assertEqual(code, 0, err)
+        [rec] = self.records()
+        call = {**params, "body": {"format": "markdown", "value": self.draft.read_text()}}
+        self.assertTrue(approvals.match(rec, tool, call)[0])
+        self.assertFalse(approvals.match(rec, tool, {**call, "body": {"format": "html", "value": self.draft.read_text()}})[0])
+        for i, bad in enumerate([
+            {"action": {**action, "params": {**params, "body": {"format": "markdown", "value": "本文"}}}},
+            {"action": {**action, "body_key": "parent.value"}},
+            {"action": {**action, "body_key": "body"}},
+        ]):
+            self.assertEqual(self.run_hook(self.question(question=50 + i, **{**send, **bad}))[0], 1, bad)
+
     def test_refused_without_the_tui_the_token_or_an_approving_answer(self):
         self.assertEqual(self.run_hook(self.question(), tui=False)[0], 1)
         self.assertEqual(self.run_hook(self.question(token="cd" * 32))[0], 1)

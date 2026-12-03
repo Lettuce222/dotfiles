@@ -16,7 +16,14 @@ $AGENT_ORCHESTRATOR_HOME/state/approvals). A record is honored only when:
             still has the hash it had when the record was written;
       MCP:  the tool name, every non-prose top-level field, and the hash of
             the prose (Slack text, comment body, ...) taken from the draft
-            (a record without a draft matches only calls without prose),
+            (a record without a draft matches only calls without prose).
+            The body key may be a dotted path into nested objects, such as
+            `body.value` (Confluence: body {"format": ..., "value": <prose>})
+            or `fields.description` (Jira editJiraIssue). One of its parts
+            must be a prose key. The string at the path is matched by hash,
+            and the call with that string taken out must equal params
+            exactly (params holds the rest of the nested object, such as
+            {"body": {"format": "markdown"}}; a missing container is {}),
   - the call comes from the session the record is for. The hook's
     session_id is looked up in `claude agents --json`:
       a record without --worker is for the orchestrator (the entry named
@@ -39,7 +46,7 @@ records carry `question` (the lazygtd question ID) and `source: "lazygtd"`.
 CLI (run by the orchestrator):
   approvals.py add bash --command '<exact command>' [--worker NAME] [--ttl SECONDS] [--note TEXT]
   approvals.py add mcp --tool <tool name> --params '<json of the other fields>'
-                       [--body-file <draft> [--body-key text]] [--worker NAME] [--ttl] [--note]
+                       [--body-file <draft> [--body-key text | body.value]] [--worker NAME] [--ttl] [--note]
   approvals.py list
   approvals.py show --question N
       The unused record written for lazygtd question N, as JSON; exit 4 when there is none.
@@ -132,11 +139,65 @@ def bash_record(command, ttl=DEFAULT_TTL, note="", worker=None):
     return new_record("bash", ttl, note, worker, command=command.strip(), files=files)
 
 
+def body_path(body_key):
+    """The parts of a body key: "text" -> ["text"], "body.value" -> ["body", "value"].
+
+    Raise ValueError unless every part is non-empty and one of them is a prose key.
+    """
+    if not isinstance(body_key, str):
+        raise ValueError(f"--body-key は文字列にする: {body_key!r}")
+    path = body_key.split(".")
+    if any(not part for part in path) or not any(PROSE_KEY.match(part) for part in path):
+        raise ValueError(f"--body-key は本文の key か、本文の key を通る道（body.value など）にする: {body_key}")
+    return path
+
+
+def pluck(node, path):
+    """(value at path, deep copy of node without it), or (None, None) when the path is missing."""
+    if not isinstance(node, dict) or path[0] not in node:
+        return None, None
+    rest = dict(node)
+    if len(path) == 1:
+        return rest.pop(path[0]), rest
+    value, inner = pluck(node[path[0]], path[1:])
+    if inner is None:
+        return None, None
+    rest[path[0]] = inner
+    return value, rest
+
+
+def with_containers(params, path):
+    """params with the objects along path (all but the last part) filled in as {}."""
+    out = dict(params)
+    if len(path) > 1:
+        inner = out.get(path[0], {})
+        out[path[0]] = with_containers(inner if isinstance(inner, dict) else {}, path[1:])
+    return out
+
+
+def check_nested_params(params, path):
+    """Raise ValueError unless params may stand beside a body at path."""
+    node = params
+    for part in path[:-1]:
+        if part not in node:
+            return
+        node = node[part]
+        if not isinstance(node, dict):
+            raise ValueError(f"--params の {'.'.join(path[:-1])} は object にする（本文の道 {'.'.join(path)} の途中）")
+    if path[-1] in node:
+        raise ValueError(f"本文（{'.'.join(path)}）は --params に入れず --body-file で渡す")
+
+
 def mcp_record(tool, params, body_file=None, body_key=None, ttl=DEFAULT_TTL, note="", worker=None):
     if not isinstance(params, dict):
         raise ValueError("--params は JSON の object にする")
-    if any(PROSE_KEY.match(k) for k in params):
+    path = body_path(body_key) if body_key is not None else None
+    # A nested body (body.value) keeps the rest of its object (format) in params.
+    nested_top = path[0] if path and len(path) > 1 else None
+    if any(PROSE_KEY.match(k) and k != nested_top for k in params):
         raise ValueError("本文は --params に入れず --body-file で渡す")
+    if path:
+        check_nested_params(params, path)
     if body_file is None:
         if body_key is not None:
             raise ValueError("--body-key には --body-file も付ける")
@@ -145,8 +206,6 @@ def mcp_record(tool, params, body_file=None, body_key=None, ttl=DEFAULT_TTL, not
     p = Path(body_file).expanduser()
     if not p.is_file():
         raise ValueError(f"本文のファイルが読めません: {body_file}")
-    if body_key is not None and not PROSE_KEY.match(body_key):
-        raise ValueError(f"--body-key は本文の key にする: {body_key}")
     return new_record(
         "mcp",
         ttl,
@@ -216,6 +275,9 @@ def match(rec, tool_name, tool_input):
     if rec.get("kind") == "mcp":
         if tool_name != rec.get("tool"):
             return False, None
+        key = rec.get("body_key")
+        if rec.get("body_sha256") is not None and key is not None and "." in key:
+            return match_nested(rec, tool_input, key.split("."))
         prose = {k: v for k, v in tool_input.items() if PROSE_KEY.match(k)}
         others = {k: v for k, v in tool_input.items() if not PROSE_KEY.match(k)}
         params = rec.get("params") or {}
@@ -223,7 +285,6 @@ def match(rec, tool_name, tool_input):
             return False, None
         if rec.get("body_sha256") is None:
             return not prose, None
-        key = rec.get("body_key")
         if key is not None:
             if set(prose) != {key}:
                 return False, None
@@ -235,6 +296,18 @@ def match(rec, tool_name, tool_input):
         return True, None
 
     return False, None
+
+
+def match_nested(rec, tool_input, path):
+    """An MCP call whose body sits at a dotted path (body.value, fields.description)."""
+    value, rest = pluck(tool_input, path)
+    if rest is None:
+        return False, None
+    if not same_value(rest, with_containers(rec.get("params") or {}, path)):
+        return False, None
+    if not isinstance(value, str) or sha_text(value) != rec.get("body_sha256"):
+        return False, "承認のあとに本文が変わりました"
+    return True, None
 
 
 # --- sessions --------------------------------------------------------------
@@ -384,7 +457,7 @@ def main(argv=None):
             p.add_argument("--tool", required=True, help="MCP のツール名（mcp__…）")
             p.add_argument("--params", default="{}", help="本文以外の引数の JSON")
             p.add_argument("--body-file", default=None, help="本文の下書き（本文の無い呼び出しでは付けない）")
-            p.add_argument("--body-key", default=None, help="本文を入れる key（text、body など）")
+            p.add_argument("--body-key", default=None, help="本文を入れる key（text、body など）か、入れ子の道（body.value など）")
 
     sub.add_parser("list")
     show = sub.add_parser("show")

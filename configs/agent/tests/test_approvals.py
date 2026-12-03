@@ -219,6 +219,90 @@ class ApprovalTest(unittest.TestCase):
         )
         self.assertEqual(r.returncode, 2)
 
+    # --- MCP: 入れ子の本文（Confluence の body.value、Jira の fields.description） ---
+
+    CONFLUENCE = "mcp__plugin_x_atlassian__createConfluenceContent"
+    PAGE = {"cloudId": "c1", "parent": {"spaceId": "123"}, "contentType": "page", "title": "議事録"}
+
+    def page_input(self, value=None, **body):
+        value = self.draft.read_text().strip() if value is None else value
+        return {**self.PAGE, "body": {"format": "markdown", "value": value, **body}}
+
+    def approve_page(self, params=None):
+        params = {**self.PAGE, "body": {"format": "markdown"}} if params is None else params
+        return self.add(
+            "mcp", "--tool", self.CONFLUENCE, "--params", json.dumps(params),
+            "--body-file", str(self.draft), "--body-key", "body.value",
+        )
+
+    def test_mcp_nested_body_is_allowed_once(self):
+        self.assertEqual(self.approve_page().returncode, 0)
+        r = self.hook(self.page_input(), tool_name=self.CONFLUENCE)
+        self.assertEqual(self.decision(r), "allow", r.stdout)
+        self.assertEqual(self.decision(self.hook(self.page_input(), tool_name=self.CONFLUENCE)), "ask")
+
+    def test_mcp_nested_body_needs_the_rest_of_the_object_to_match(self):
+        self.assertEqual(self.approve_page().returncode, 0)
+        for call in (
+            self.page_input(format="html"),
+            self.page_input(extra="x"),
+            {**self.page_input(), "title": "別の題"},
+            {**self.page_input(), "draft": True},
+            {**self.PAGE, "body": self.draft.read_text().strip()},
+            {**self.PAGE, "body": {"format": "markdown"}, "text": self.draft.read_text().strip()},
+        ):
+            self.assertEqual(self.decision(self.hook(call, tool_name=self.CONFLUENCE)), "ask", call)
+        r = self.hook(self.page_input("別の本文"), tool_name=self.CONFLUENCE)
+        self.assertEqual(self.decision(r), "ask")
+        self.assertIn("変わりました", r.stdout)
+        self.assertEqual(len(self.records()), 1)
+
+    def test_mcp_nested_body_without_other_fields(self):
+        # params に body が無ければ、body は {"value": 本文} だけと一致する
+        self.assertEqual(self.approve_page(self.PAGE).returncode, 0)
+        self.assertEqual(self.decision(self.hook(self.page_input(), tool_name=self.CONFLUENCE)), "ask")
+        call = {**self.PAGE, "body": {"value": self.draft.read_text()}}
+        self.assertEqual(self.decision(self.hook(call, tool_name=self.CONFLUENCE)), "allow")
+
+    def test_mcp_nested_body_key_and_params_are_checked(self):
+        bad = [
+            ({**self.PAGE, "body": {"format": "markdown", "value": "本文"}}, "body.value"),
+            ({**self.PAGE, "body": "markdown"}, "body.value"),
+            ({**self.PAGE, "body": {"format": "markdown"}, "text": "x"}, "body.value"),
+            ({**self.PAGE, "body": {"format": "markdown"}}, "body"),
+            (self.PAGE, "parent.value"),
+            (self.PAGE, "body..value"),
+        ]
+        for params, key in bad:
+            r = self.add(
+                "mcp", "--tool", self.CONFLUENCE, "--params", json.dumps(params),
+                "--body-file", str(self.draft), "--body-key", key,
+            )
+            self.assertEqual(r.returncode, 2, (params, key))
+        self.assertEqual(self.records(), [])
+
+    def test_mcp_body_under_a_non_prose_object(self):
+        # Jira の editJiraIssue は本文を fields.description に入れる
+        tool = "mcp__plugin_x_atlassian__editJiraIssue"
+        params = {"cloudId": "c1", "issueIdOrKey": "ABC-1", "fields": {"labels": ["x"]}}
+        self.approve("mcp", "--tool", tool, "--params", json.dumps(params),
+                     "--body-file", str(self.draft), "--body-key", "fields.description")
+        call = {**params, "fields": {"labels": ["x"], "description": self.draft.read_text()}}
+        self.assertEqual(self.decision(self.hook({**params, "fields": {"labels": ["y"], "description": self.draft.read_text()}}, tool_name=tool)), "ask")
+        self.assertEqual(self.decision(self.hook(call, tool_name=tool)), "allow")
+
+    def test_worker_nested_body_is_allowed_by_the_guard(self):
+        self.assertEqual(
+            self.add(
+                "mcp", "--tool", self.CONFLUENCE, "--params", json.dumps({**self.PAGE, "body": {"format": "markdown"}}),
+                "--body-file", str(self.draft), "--body-key", "body.value", "--worker", WORKER_NAME,
+            ).returncode,
+            0,
+        )
+        # approval-gate.py は本文のある MCP を external-post-guard.py に任せる
+        self.assertEqual(self.gate("pre", self.page_input(), tool_name=self.CONFLUENCE).stdout, "")
+        self.assertEqual(self.decision(self.hook(self.page_input(), tool_name=self.CONFLUENCE, session=WORKER)), "allow")
+
     # --- 記録を書けるのは窓口だけ ---
 
     def test_only_the_orchestrator_can_write_records(self):

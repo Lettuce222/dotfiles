@@ -13,11 +13,12 @@ textlint="$textlint_dir/node_modules/.bin/textlint"
 # Collect string values under prose-like keys anywhere in the input, so this works
 # across services (issue/PR bodies, comments, page bodies, ADF text nodes).
 # "content" is excluded because file-push tools put source code there.
+# An object under a prose key carries its prose in "value" (Confluence body).
 body=$(jq -r '
   [.tool_input | .. | objects | to_entries[]
-    | select((.key | test("^(body|description|commentBody|comment|text|message)$"; "i"))
-             and (.value | type == "string"))
-    | .value]
+    | select(.key | test("^(body|description|commentBody|comment|text|message)$"; "i"))
+    | .value | if type == "object" then .value else . end
+    | strings]
   | join("\n\n")
 ')
 
