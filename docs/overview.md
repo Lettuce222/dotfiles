@@ -109,7 +109,7 @@ dotfiles/
 3. Claude Codeは`configs/claude/settings.json`で動きが決まる。tmuxのウィンドウ名に状態の印（🟡作業中、🔴確認待ち、🟢終わった）を付けるhook、外に出る文面を止めるhook、textlintのhookがここで配線される。hookの本体は`configs/agent/hooks/`にある。
 4. 窓口（`claude --bg -n orchestrator`）はbackgroundで常駐し、lazygtdのTUIを開いたとき（`configs/fish/functions/lazygtd.fish`）や見張りのworkerが、止まっていれば起こす。窓口と話すときは`orchestrator`コマンド（`configs/fish/functions/orchestrator.fish`）で今のターミナルにattachする。窓口は依頼ごとにbackgroundのworker（`claude --bg`）を起こし、見張りのworker`chore-hub-watch`が30分ごとにGitHubとSlackを読む。リポジトリを変えるworkerはそのリポジトリのworktreeで、ほかは`~/hub/workers/<worker名>/`で動く。決まりは`configs/agent/skills/`の`agents-orchestrator`・`agents-worker`・`agents-watch`の3つのskill。
    Codexを選んだマシンでは、`orchestrator`がCodexを窓口として開く。委任はCodexのサブエージェントを使う。
-5. 画面に出たリンク（OSC 8）をtmuxでクリックすると`configs/tmux/scripts/open-link.sh`が開く。`.md`はpopupのleaf、ほかのテキストはpopupのnvim、フォルダはFinder。
+5. 画面に出たリンク（OSC 8）をtmuxでクリックすると`configs/tmux/scripts/open-link.sh`が開く。`.md`はpopupのleaf、ほかのテキストはpopupのnvim、フォルダはFinder。popupのleafの中のリンクも、クリックすると同じ決まりで開く（http(s)はブラウザ）。
 6. ウィンドウの配置はHammerspoon（`configs/hammerspoon/`）が`Alt`系のキーで行う。
 
 ## フォルダごとの詳細
@@ -251,9 +251,11 @@ Claude Code本体の設定。skillやhookの本体は`configs/agent/`に置く�
 | --- | --- |
 | `configs/tmux/tmux.conf` | prefixは`Ctrl-Space`、`-`と`\|`で分割、`hjkl`で移動、vi風のコピー。TokyoNightに合わせた色。OSC 8のリンクのクリックを`open-link.sh`へ渡す。ウィンドウを移ると🟢を消す |
 | `configs/tmux/scripts/open-link.sh` | クリックしたリンクを開く。`.md`はpopupのleaf（無ければnvim）、テキストはpopupのnvim、フォルダはFinder、それ以外は既定のアプリ |
+| `configs/tmux/scripts/link-opener/open`、`configs/tmux/scripts/link-opener/xdg-open` | popupのleafがリンクを開くときに呼ぶ`open`の代わり。宛先を`open-link.sh`へ回す |
+| `configs/tmux/scripts/leaf-click.py` | popupのleafを包み、普通のクリックをCtrl+クリックに変えて、クリックでリンクを開けるようにする |
 | `configs/tmux/scripts/tm-pr.fish` | `prefix p`。PRのURLを貼ると、ghqでリポジトリを探し、`<repo>.worktrees/<branch>`にworktreeを作ってwindowを開く |
 
-テストは`tests/test_open_link.py`。
+テストは`tests/test_open_link.py`と`tests/test_leaf_links.py`。
 
 ### `configs/nvim/`
 
@@ -395,6 +397,7 @@ ZIPのSHA-256をチェックサム一覧と比べる。
 | `tests/test_lazygtd_install.py` | 配布バイナリの取得、検証、atom からのリリースの選び方、失敗時に既存のインストールが残ること（Unix） |
 | `tests/test_lazygtd_install_windows.ps1` | Windows PowerShell 5.1で同じインストールの検証（通信なし） |
 | `tests/test_open_link.py` | `open-link.sh`がリンクの種類ごとに正しいもので開くこと |
+| `tests/test_leaf_links.py` | popupのleafのリンクが`open-link.sh`へ回ること、普通のクリックがCtrl+クリックに変わること |
 | `tests/test_overview.py` | 追跡しているファイルがすべてこのページに載っていること、このページに載っているパスが実在すること |
 
 ### `hooks/`

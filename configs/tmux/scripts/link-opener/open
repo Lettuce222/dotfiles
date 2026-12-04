@@ -1,0 +1,73 @@
+#!/bin/sh
+# popup の leaf が PATH の先頭に置く open（Linux では xdg-open）の代わり。
+# leaf がリンクを開くときに呼ぶ。宛先を URL にそろえ、tmux の run-shell で open-link.sh に渡す。
+# open-link.sh はペインのリンクをクリックしたときと同じ決まりで開く（http(s) はブラウザ、.md は
+# popup の leaf、テキストは popup の nvim、フォルダは Finder、ほかは既定のアプリ）。
+#
+# open-link.sh が popup に渡す環境変数:
+#   OPEN_LINK_CLIENT   開く先の tmux のクライアント。無ければ本物の open / xdg-open に任せる。
+#   OPEN_LINK_CURRENT  popup で表示しているファイル。leaf は #見出し のリンクでこのファイルを
+#                      開こうとするので、同じファイルなら何もしない。
+set -eu
+
+name=$(basename -- "$0")
+here=$(cd -- "$(dirname -- "$0")" && pwd -P)
+
+# PATH からこのフォルダを除いて、本物を探す。
+real_opener() {
+  old_ifs=$IFS
+  IFS=:
+  for dir in $PATH; do
+    [ -n "$dir" ] || continue
+    [ "$(cd -- "$dir" 2>/dev/null && pwd -P)" = "$here" ] && continue
+    if [ -x "$dir/$name" ]; then
+      IFS=$old_ifs
+      echo "$dir/$name"
+      return 0
+    fi
+  done
+  IFS=$old_ifs
+  return 1
+}
+
+if [ -z "${OPEN_LINK_CLIENT:-}" ] || [ $# -ne 1 ]; then
+  real=$(real_opener) || {
+    echo "$name: 本物の $name が見つかりません" >&2
+    exit 1
+  }
+  exec "$real" "$@"
+fi
+
+target=$1
+[ -n "$target" ] || exit 0
+[ "$target" = "${OPEN_LINK_CURRENT:-}" ] && exit 0
+
+# スキームのある URL（https:、file:、mailto: など）はそのまま渡す。
+url=
+case $target in
+  [A-Za-z]*:*)
+    case ${target%%:*} in
+      *[!A-Za-z0-9+.-]*) ;;
+      *) url=$target ;;
+    esac
+    ;;
+esac
+
+if [ -z "$url" ]; then
+  # パスのリンク。相対パスは leaf の作業フォルダ（表示しているファイルのフォルダ）から見る。
+  # shellcheck disable=SC2088 # 文字どおりの ~/ に一致させる。
+  case $target in
+    /*) path=$target ;;
+    '~') path=$HOME ;;
+    '~/'*) path=$HOME/${target#'~/'} ;;
+    *) path=$PWD/$target ;;
+  esac
+  url=file://$path
+fi
+
+quote() {
+  printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"
+}
+
+# leaf の子のままだと、open-link.sh が popup を閉じたときに一緒に止まる。tmux サーバーで動かす。
+exec tmux run-shell -b "bash $(quote "$here/../open-link.sh") $(quote "$OPEN_LINK_CLIENT") $(quote "$url")"

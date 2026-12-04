@@ -60,11 +60,13 @@ class OpenLinkTest(unittest.TestCase):
         self.assertEqual(self.calls(wait=True), [f"xdg-open {folder}"])
 
     def popup_call(self):
+        # popup の中の leaf から開いたときのために、先に今の popup を閉じてから開く。
         calls = self.calls()
-        self.assertEqual(len(calls), 1)
-        self.assertTrue(calls[0].startswith("tmux display-popup "), calls[0])
-        self.assertIn(f"-d {self.tmp}", calls[0])
-        return calls[0]
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(calls[0], "tmux display-popup -C -c client0")
+        self.assertTrue(calls[1].startswith("tmux display-popup "), calls[1])
+        self.assertIn(f"-d {self.tmp}", calls[1])
+        return calls[1]
 
     def test_text_file_opens_in_popup_nvim(self):
         text = self.tmp / "note.txt"
@@ -80,6 +82,13 @@ class OpenLinkTest(unittest.TestCase):
         self.run_open_link("file://" + str(text).replace(" ", "%20") + "#L3")
         call = self.popup_call()
         self.assertTrue(call.endswith(f"leaf --watch -- {text}"), call)
+        # leaf の中のリンクを open-link.sh へ回す: 開く先のクライアント、表示中のファイル、open の代わり。
+        scripts = OPEN_LINK.parent.resolve()
+        self.assertIn("-e OPEN_LINK_CLIENT=client0", call)
+        self.assertIn(f"-e OPEN_LINK_CURRENT={text}", call)
+        self.assertIn(f"-e PATH={scripts}/link-opener:", call)
+        # 普通のクリックを Ctrl+クリックに変える leaf-click.py で包む。
+        self.assertIn(f"{scripts}/leaf-click.py ", call)
 
     def test_markdown_without_leaf_falls_back_to_nvim(self):
         # PATH から leaf を外す。偽物の bin と、tmux などが要る標準のディレクトリだけにする。

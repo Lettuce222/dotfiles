@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # tmux のマウスバインドから呼ばれ、ペイン内の OSC 8 ハイパーリンクを開く。
 #   file:// の Markdown（.md）        → tmux display-popup の中で leaf で開く（leaf が無ければ nvim）
+#                                       leaf の中のリンクも、クリックするとこのスクリプトで開く（下の leaf_command）
 #   file:// のテキスト               → tmux display-popup の中で nvim で開く
 #   file:// のディレクトリ           → OS の既定の opener（macOS なら Finder）
 #   file:// のテキストでないファイル  → OS の既定の opener（画像ならプレビューなど）
@@ -45,6 +46,22 @@ find_tool() {
   mise=$(command -v mise 2>/dev/null || echo "$HOME/.local/bin/mise")
   [ -x "$mise" ] || return 1
   "$mise" -C "$HOME" which "$1" 2>/dev/null
+}
+
+# popup の leaf を起動する display-popup の引数（-e と コマンド）を配列 popup_command に入れる。leaf はリンクを Ctrl+クリックで open（Linux は
+# xdg-open）に渡すだけなので、2 つで包む。
+#   - PATH の先頭に link-opener/ を置き、leaf が呼ぶ open を、このスクリプトへ回す（link-opener/open）。
+#   - leaf-click.py で、普通のクリックを Ctrl+クリックに変えて渡す。python3 が無ければ Ctrl+クリックで開く。
+leaf_command() {
+  local leaf=$1 path=$2 scripts python
+  scripts=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
+  set -- -e "OPEN_LINK_CLIENT=$client" -e "OPEN_LINK_CURRENT=$path" \
+    -e "PATH=$scripts/link-opener:$PATH"
+  if python=$(command -v python3 2>/dev/null); then
+    set -- "$@" "$python" "$scripts/leaf-click.py"
+  fi
+  # leaf は行を指定して開けないので #L は使わない。--watch で書き換えに追従する。
+  popup_command=("$@" "$leaf" --watch -- "$path")
 }
 
 # file(1) が binary と判定したら真。file がなければテキスト扱い。
@@ -100,14 +117,17 @@ case $url in
     esac
 
     if [ -n "$leaf" ]; then
-      # leaf は行を指定して開けないので #L は使わない。--watch で書き換えに追従する。
-      set -- "$leaf" --watch -- "$path"
+      leaf_command "$leaf" "$path"
+      set -- "${popup_command[@]}"
     else
       nvim=$(find_tool nvim) || nvim=nvim
       set -- "$nvim"
       [ -n "$line" ] && set -- "$@" "+$line"
       set -- "$@" -- "$path"
     fi
+    # popup の中の leaf からリンクを開いたときは、その popup を閉じて開き直す（tmux の popup は重ねられない）。
+    # popup が無ければ何もしない。
+    tmux display-popup -C -c "$client"
     tmux display-popup -c "$client" -E -w 90% -h 90% -d "$dir" \
       -T " $(basename -- "$path") " "$@"
     ;;
