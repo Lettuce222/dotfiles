@@ -39,5 +39,7 @@ function lazygtd --description 'lazygtd を開く。TUI なら承認を ~/.claud
             set rest --on-approval $hook $rest
         end
     end
+    # Markdown のリンクを、leaf の中のリンクもクリックで開ける leaf-view.py で開く。
+    set -q LAZYGTD_LEAF_VIEW; or set -lx LAZYGTD_LEAF_VIEW ~/.config/tmux/scripts/leaf-view.py
     command lazygtd $head $rest
 end
