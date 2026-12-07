@@ -92,10 +92,15 @@ gitが読むglobalのignoreは1つだけなので、`configs/git/ignore`はgitig
 
 tmuxの中でOSC 8のリンクをクリックすると、`configs/tmux/scripts/open-link.sh`が開く。`file://`のMarkdown（`.md`）はpopupの[leaf](https://leaf.rivolink.mg/)で、ほかのテキストのファイルはpopupのnvimで、フォルダはFinder（Linuxでは`xdg-open`）で、画像などテキストでないファイルとそれ以外のURLは既定のアプリで開く。フォルダをFinderで開くのは、画像をGitHubなどへドラッグして使うため。leafはmise（`github:rivolink/leaf`）で入れる。入っていないマシンでは`.md`もnvimで開く。leafは行を指定して開けないので、`#L<行>`は無視する。
 
-popupのleafの中のリンクも、クリックすると同じ決まりで開く。http(s)はブラウザで開き、leafのpopupは残る。`.md`やテキストのファイルは、popupを閉じてから開き直す（tmuxのpopupは重ねられない）。相対パスは表示中のファイルのフォルダから見る。`#見出し`のリンクは何もしない。leaf（1.29時点）は、リンクをCtrl+クリックで`open`（Linuxでは`xdg-open`）に渡すだけで、普通のクリックでは開かず、開き方の設定もない。そこで`open-link.sh`はleafを次の2つで包む。
+leafの中のリンクもクリックで開く。leaf（1.29時点）はリンクをCtrl+クリックで`open`（Linuxでは`xdg-open`）に渡すだけで、動きを変える設定がない。そこで`configs/tmux/scripts/leaf-view.py`がleafをptyの中で動かし、普通のクリックをCtrl+クリックに変える。PATHの先頭に置いた`configs/tmux/scripts/link-opener/open`が、leafの渡す宛先を`leaf-view.py`に送る。tmuxの外でも動く。
 
-- `configs/tmux/scripts/link-opener/open`（`xdg-open`はそのsymlink）: popupのPATHの先頭に置く`open`の代わり。宛先をURLにそろえ、`tmux run-shell`で`open-link.sh`に回す。`OPEN_LINK_CLIENT`が無いときは本物の`open`に任せる。
-- `configs/tmux/scripts/leaf-click.py`: leafをptyの中で動かし、普通の左クリックをCtrl+左クリックに変えて渡す。ダブルクリックの2回目は変えないので、ダブルクリックでのコピーは残る。python3が無ければ包まず、Ctrl+クリックで開く。
+- http(s)はブラウザで開く。
+- `.md`は同じ画面のleafで、ほかのテキストは同じ画面のnvimで開く。閉じると元の文書に戻る。
+- フォルダはFinderで開く。`.app`のように拡張子のあるフォルダは、起動せずにFinderで見せる。
+- テキストでないファイルは既定のアプリで開く。実行できるものは開かない。
+- 開けないリンクではベルを鳴らす。`#見出し`のリンクでは何もしない。
+
+python3が無いマシンではleafだけで開く。
 
 テスト: `python3 -m unittest tests/test_open_link.py tests/test_leaf_links.py`
 
