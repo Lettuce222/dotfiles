@@ -8,8 +8,14 @@ GitHub へは `gh api graphql` で問い合わせるだけで、何も書き込�
 - events.jsonl: 知らせた出来事を 1 行に 1 つ（あとで GTD の受信箱などから読めるよう、追記だけする）
 - watch-heartbeat: hours を最後に実行した時刻（ISO 8601）。見張りが止まっていないかを stale で確かめる
 - watch.json: 設定（無くてよい）。キーはすべて省略できる
-    {"ignore_authors": [], "work_days": [1, 2, 3, 4, 5], "work_start": 9, "work_end": 19}
+    {"ignore_authors": [], "quiet_branches": [], "bot_authors": [],
+     "work_days": [1, 2, 3, 4, 5], "work_start": 9, "work_end": 19}
   ignore_authors は、自分の PR へのコメントを知らせない作者（CI の bot など）。
+  quiet_branches は、自分の PR のうち、CI の失敗と bot のコメント・変更要求を知らせない head のブランチ名
+  （"chore/bulk-*" のような glob も書ける）。知らせないものも seen.txt には記録するので、設定を外しても
+  あとからまとめて出ない。人のコメントと変更要求は知らせる。
+  bot_authors は、quiet_branches で bot とみなす、GitHub 上は普通のユーザーの login（CI 用のアカウントなど）。
+  ファイルが読めないか値の型が違うときは、標準エラーに理由を出して、その分は既定の値で続ける。
   work_days は ISO の曜日（月 = 1）、work_start・work_end は時（work_end の時は含まない）。
 
 Usage:
@@ -18,6 +24,9 @@ Usage:
   watch.py prs [--dry-run]
       GitHub の新しい出来事を JSON Lines で標準出力に出し、seen.txt と events.jsonl に記録する。
       初回（seen.txt が無いとき）は今あるものをすべて記録し、コメント以外だけを出す。
+      検索はページ送りで最後まで読む。GitHub の検索の上限（1,000 件）などで全部を読めなかったときは、
+      標準エラーに毎回、kind が incomplete の出来事を検索ごとに 1 日 1 回出す。途中のページで gh が失敗したら、
+      何も記録せずに終了コード 2 で終わる（次の回に読み直す）。
   watch.py seen <source> [--dry-run]
       標準入力の JSON Lines（各行に "key" が要る）のうち、まだ知らせていないものだけを出して記録する。
       Slack のように、スクリプトの外で集めた出来事に使う。
@@ -37,15 +46,19 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import fnmatch
 import json
 import os
 import re
 import subprocess
 import sys
+import urllib.parse
 from pathlib import Path
 
 DEFAULTS = {
     "ignore_authors": [],
+    "quiet_branches": [],
+    "bot_authors": [],
     "work_days": [1, 2, 3, 4, 5],
     "work_start": 9,
     "work_end": 19,
@@ -53,29 +66,41 @@ DEFAULTS = {
 
 STALE_AFTER = dt.timedelta(hours=1)
 
-PR_COMMON = "number title url isDraft headRefOid repository{nameWithOwner}"
+PR_COMMON = "number title url isDraft headRefOid headRefName repository{nameWithOwner}"
+
+SEARCH_HEAD = (
+    "query($q:String!,$n:Int!,$after:String){search(query:$q,type:ISSUE,first:$n,after:$after)"
+    "{issueCount pageInfo{hasNextPage endCursor} nodes{... on PullRequest{"
+)
 
 REQUEST_QUERY = (
-    "query($q:String!){search(query:$q,type:ISSUE,first:50){nodes{... on PullRequest{"
+    SEARCH_HEAD
     + PR_COMMON
     + " reviewRequests(first:50){nodes{asCodeOwner requestedReviewer{__typename ... on User{login}}}}"
     + "}}}}"
 )
 
 OWN_QUERY = (
-    "query($q:String!){search(query:$q,type:ISSUE,first:50){nodes{... on PullRequest{"
+    SEARCH_HEAD
     + PR_COMMON
-    + " latestReviews(first:20){nodes{author{login} state submittedAt url}}"
-    + " comments(last:20){nodes{id url createdAt author{login}}}"
-    + " reviewThreads(last:50){nodes{comments(last:5){nodes{id url createdAt author{login}}}}}"
+    + " latestReviews(first:20){nodes{author{__typename login} state submittedAt url}}"
+    + " comments(last:20){nodes{id url createdAt author{__typename login}}}"
+    + " reviewThreads(last:50){nodes{comments(last:5){nodes{id url createdAt author{__typename login}}}}}"
     + " commits(last:1){nodes{commit{statusCheckRollup{state}}}}"
     + "}}}}"
 )
 
 PR_RE = re.compile(r"https://github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)/pull/(\d+)/?")
 
-REQUEST_SEARCH = "is:pr is:open -is:draft archived:false user-review-requested:@me"
-OWN_SEARCH = "is:pr is:open archived:false author:@me"
+# 並びを固定し、ページのあいだで順番が入れ替わって抜けるのを防ぐ。上限を超えたら新しいほうを残す。
+REQUEST_SEARCH = "is:pr is:open -is:draft archived:false user-review-requested:@me sort:created-desc"
+OWN_SEARCH = "is:pr is:open archived:false author:@me sort:created-desc"
+
+# GitHub の検索が返す件数の上限。
+SEARCH_LIMIT = 1000
+# 1 ページの件数。GitHub は 10 秒ほどで query を打ち切る。自分の PR の query は入れ子が重く、50 件だと 8 秒かかる。
+REQUEST_PAGE = 50
+OWN_PAGE = 20
 
 
 class GhError(RuntimeError):
@@ -96,9 +121,28 @@ def state_dir() -> Path:
 def load_config(directory: Path) -> dict:
     cfg = dict(DEFAULTS)
     path = directory / "watch.json"
-    if path.exists():
-        cfg.update(json.loads(path.read_text()))
+    if not path.exists():
+        return cfg
+    try:
+        loaded = json.loads(path.read_text())
+        if not isinstance(loaded, dict):
+            raise ValueError("object ではありません")
+    except (OSError, ValueError) as e:
+        print(f"watch.py: {path} を読めないので既定の設定で続けます: {e}", file=sys.stderr)
+        return cfg
+    for key, value in loaded.items():
+        if key in DEFAULTS and not _valid_setting(key, value):
+            print(f"watch.py: {path} の {key} の型が違うので既定の値で続けます", file=sys.stderr)
+            continue
+        cfg[key] = value
     return cfg
+
+
+def _valid_setting(key: str, value: object) -> bool:
+    if not isinstance(DEFAULTS[key], list):
+        return type(value) is int
+    item = int if key == "work_days" else str
+    return isinstance(value, list) and all(type(v) is item for v in value)
 
 
 def load_seen(directory: Path) -> set[str] | None:
@@ -197,37 +241,77 @@ def review_request_events(prs: list[dict], me: str) -> list[dict]:
     return events
 
 
-def own_pr_events(prs: list[dict], me: str, ignore_authors: list[str]) -> list[dict]:
-    """自分の PR の CI の失敗・変更要求・ほかの人の新しいコメント。"""
+def _login(node: dict) -> str:
+    """作者の login。消えたアカウントは author が null になる。"""
+    return (node.get("author") or {}).get("login", "")
+
+
+def comment_event(pr: dict, comments: list[dict]) -> dict:
+    comments = sorted(comments, key=lambda c: c["createdAt"])
+    event = _pr_base(pr, "comment", f"comment:{comments[0]['id']}")
+    event["keys"] = [f"comment:{c['id']}" for c in comments]
+    event["url"] = comments[-1]["url"]
+    event["note"] = ", ".join(sorted({_login(c) for c in comments} - {""}))
+    return event
+
+
+def own_pr_events(
+    prs: list[dict],
+    me: str,
+    ignore_authors: list[str],
+    quiet_branches: list[str] = (),
+    bot_authors: list[str] = (),
+) -> list[dict]:
+    """自分の PR の CI の失敗・変更要求・ほかの人の新しいコメント。
+
+    quiet_branches の PR の CI の失敗と bot の動きには "quiet": True を付ける（記録だけして知らせない）。
+    """
     ignored = set(ignore_authors) | {me}
+
+    def is_bot(node: dict) -> bool:
+        return (node.get("author") or {}).get("__typename") == "Bot" or _login(node) in bot_authors
+
     events = []
     for pr in prs:
         if not pr:
             continue
+        quiet = any(fnmatch.fnmatchcase(pr["headRefName"], pattern) for pattern in quiet_branches)
+        found, muted = [], []
         commits = pr["commits"]["nodes"]
         rollup = (commits[0]["commit"].get("statusCheckRollup") or {}) if commits else {}
         if rollup.get("state") in ("FAILURE", "ERROR"):
-            events.append(_pr_base(pr, "ci_failed", f"ci_failed:{pr['url']}@{pr['headRefOid']}"))
+            (muted if quiet else found).append(_pr_base(pr, "ci_failed", f"ci_failed:{pr['url']}@{pr['headRefOid']}"))
 
         for review in pr["latestReviews"]["nodes"]:
             if review["state"] == "CHANGES_REQUESTED":
-                author = (review.get("author") or {}).get("login", "")
+                author = _login(review)
                 event = _pr_base(pr, "changes_requested", f"changes_requested:{pr['url']}@{author}@{review['submittedAt']}")
                 event["note"] = author
-                events.append(event)
+                (muted if quiet and is_bot(review) else found).append(event)
 
         comments = list(pr["comments"]["nodes"])
         for thread in pr["reviewThreads"]["nodes"]:
             comments.extend(thread["comments"]["nodes"])
-        comments = [c for c in comments if (c.get("author") or {}).get("login") not in ignored]
-        if comments:
-            comments.sort(key=lambda c: c["createdAt"])
-            event = _pr_base(pr, "comment", f"comment:{comments[0]['id']}")
-            event["keys"] = [f"comment:{c['id']}" for c in comments]
-            event["url"] = comments[-1]["url"]
-            event["note"] = ", ".join(sorted({c["author"]["login"] for c in comments}))
-            events.append(event)
+        comments = [c for c in comments if _login(c) not in ignored]
+        from_bots = [c for c in comments if quiet and is_bot(c)]
+        shown = [c for c in comments if not (quiet and is_bot(c))]
+        if shown:
+            found.append(comment_event(pr, shown))
+        if from_bots:
+            muted.append(comment_event(pr, from_bots))
+        events += found + [dict(e, quiet=True) for e in muted]
     return events
+
+
+def incomplete_event(name: str, q: str, read: int, total: int, now: dt.datetime) -> dict:
+    """検索を全部は読めなかった知らせ。key に日付を入れ、1 日 1 回だけ出す。"""
+    return {
+        "source": "github",
+        "kind": "incomplete",
+        "key": f"incomplete:{name}@{now.date().isoformat()}",
+        "url": "https://github.com/pulls?" + urllib.parse.urlencode({"q": q}),
+        "title": f"GitHub の検索（{name}）を全部は読めていません: {total} 件のうち {read} 件",
+    }
 
 
 def stamp(events: list[dict], now: dt.datetime) -> list[dict]:
@@ -250,15 +334,45 @@ def gh(args: list[str]) -> str:
     return res.stdout
 
 
-def search(query: str, q: str) -> list[dict]:
-    out = json.loads(gh(["api", "graphql", "-f", f"query={query}", "-f", f"q={q}"]))
-    return out["data"]["search"]["nodes"]
+def search(query: str, q: str, page: int) -> tuple[list[dict], int, int]:
+    """検索を最後のページまで読む。(PR, 読めた件数, GitHub が数えた件数) を返す。
+
+    読んでいるあいだに PR が増えると、ページの境目の PR が 2 度出る。PR は重ねず、読めた件数には数える
+    （GitHub が数えた件数も増えているため）。
+    """
+    prs: dict[str, dict] = {}
+    read = fetched = 0
+    after = None
+    while True:
+        args = ["api", "graphql", "-f", f"query={query}", "-f", f"q={q}", "-F", f"n={page}"]
+        if after:
+            args += ["-f", f"after={after}"]
+        result = json.loads(gh(args))["data"]["search"]
+        fetched += len(result["nodes"])
+        for pr in result["nodes"]:
+            if pr:
+                read += 1
+                prs[pr["url"]] = pr
+        info = result["pageInfo"]
+        if not info["hasNextPage"] or not result["nodes"] or fetched >= SEARCH_LIMIT:
+            return list(prs.values()), read, result["issueCount"]
+        after = info["endCursor"]
 
 
-def github_events(cfg: dict) -> list[dict]:
+def github_events(cfg: dict, now: dt.datetime) -> list[dict]:
     me = gh(["api", "user", "--jq", ".login"]).strip()
-    events = review_request_events(search(REQUEST_QUERY, REQUEST_SEARCH), me)
-    events += own_pr_events(search(OWN_QUERY, OWN_SEARCH), me, cfg["ignore_authors"])
+    requested, *requested_counts = search(REQUEST_QUERY, REQUEST_SEARCH, REQUEST_PAGE)
+    own, *own_counts = search(OWN_QUERY, OWN_SEARCH, OWN_PAGE)
+    events = review_request_events(requested, me)
+    events += own_pr_events(own, me, cfg["ignore_authors"], cfg["quiet_branches"], cfg["bot_authors"])
+    for name, q, (read, total) in (
+        ("レビュー依頼", REQUEST_SEARCH, requested_counts),
+        ("自分の PR", OWN_SEARCH, own_counts),
+    ):
+        if read < total:
+            event = incomplete_event(name, q, read, total, now)
+            print(f"watch.py: {event['title']}", file=sys.stderr)
+            events.append(event)
     return events
 
 
@@ -375,22 +489,17 @@ def emit(events: list[dict]) -> None:
 def cmd_github(args, directory: Path, now: dt.datetime) -> int:
     cfg = load_config(directory)
     try:
-        events = stamp(github_events(cfg), now)
+        events = stamp(github_events(cfg, now), now)
     except GhError as e:
         print(f"watch.py: {e}", file=sys.stderr)
         return 2
     seen = load_seen(directory)
-    if seen is None:
-        shown = [e for e in events if e["kind"] != "comment"]
-        hidden = [k for e in events if e["kind"] == "comment" for k in event_keys(e)]
-        if not args.dry_run:
-            record(directory, shown, hidden)
-        emit(shown)
-        return 0
-    new = unseen(events, seen)
+    new = unseen(events, seen or set())
+    hidden = [e for e in new if e.get("quiet") or (seen is None and e["kind"] == "comment")]
+    shown = [e for e in new if e not in hidden]
     if not args.dry_run:
-        record(directory, new)
-    emit(new)
+        record(directory, shown, [k for e in hidden for k in event_keys(e)])
+    emit(shown)
     return 0
 
 

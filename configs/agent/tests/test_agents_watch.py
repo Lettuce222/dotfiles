@@ -2,7 +2,7 @@
 
 実行: python3 -m unittest configs/agent/tests/test_agents_watch.py
 
-判定の関数と、seen の記録だけを確かめる。gh は呼ばない（github_events は差し替える）。
+判定の関数、検索のページ送り、設定の読み込み、seen の記録を確かめる。gh は呼ばない（差し替える）。
 """
 
 import datetime as dt
@@ -12,7 +12,7 @@ import json
 import os
 import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
@@ -33,6 +33,7 @@ def pr(url="https://github.com/o/r/pull/1", head="h1", **extra):
         "url": url,
         "isDraft": False,
         "headRefOid": head,
+        "headRefName": "topic",
         "repository": {"nameWithOwner": "o/r"},
         "reviewRequests": {"nodes": []},
         "latestReviews": {"nodes": []},
@@ -48,8 +49,9 @@ def request(login, typename="User", code_owner=False):
     return {"asCodeOwner": code_owner, "requestedReviewer": {"__typename": typename, "login": login}}
 
 
-def comment(cid, login, at="2026-11-05T00:00:00Z"):
-    return {"id": cid, "url": f"https://github.com/o/r/pull/1#{cid}", "createdAt": at, "author": {"login": login}}
+def comment(cid, login, at="2026-11-05T00:00:00Z", typename="User"):
+    return {"id": cid, "url": f"https://github.com/o/r/pull/1#{cid}", "createdAt": at,
+            "author": {"__typename": typename, "login": login}}
 
 
 class ReviewRequestTest(unittest.TestCase):
@@ -101,6 +103,133 @@ class OwnPrTest(unittest.TestCase):
         self.assertEqual(e["keys"], ["comment:c1", "comment:c3"])
         self.assertEqual(e["note"], "alice, bob")
         self.assertTrue(e["url"].endswith("#c3"))
+
+
+    def test_comment_of_a_deleted_account(self):
+        p = pr(comments={"nodes": [dict(comment("c1", "x"), author=None)]})
+        [e] = watch.own_pr_events([p], ME, [])
+        self.assertEqual((e["keys"], e["note"]), (["comment:c1"], ""))
+
+
+class QuietBranchTest(unittest.TestCase):
+    def bulk_pr(self):
+        return pr(
+            headRefName="chore/bulk-1",
+            commits={"nodes": [{"commit": {"statusCheckRollup": {"state": "FAILURE"}}}]},
+            latestReviews={"nodes": [
+                {"author": {"__typename": "User", "login": "rev"}, "state": "CHANGES_REQUESTED", "submittedAt": "t1"},
+                {"author": {"__typename": "Bot", "login": "ai"}, "state": "CHANGES_REQUESTED", "submittedAt": "t1"},
+            ]},
+            comments={"nodes": [comment("c1", "ai", typename="Bot"), comment("c2", "alice"), comment("c3", "ci-user")]},
+        )
+
+    def split(self, quiet_branches):
+        events = watch.own_pr_events([self.bulk_pr()], ME, [], quiet_branches, ["ci-user"])
+        return ([(e["kind"], e.get("note")) for e in events if not e.get("quiet")],
+                [(e["kind"], e.get("note")) for e in events if e.get("quiet")])
+
+    def test_only_people_are_shown(self):
+        for pattern in ("chore/bulk-1", "chore/bulk-*"):
+            shown, quiet = self.split([pattern])
+            self.assertEqual(shown, [("changes_requested", "rev"), ("comment", "alice")])
+            self.assertEqual(quiet, [("ci_failed", None), ("changes_requested", "ai"), ("comment", "ai, ci-user")])
+
+    def test_other_branches_are_not_quiet(self):
+        for patterns in ([], ["chore/bulk"]):
+            shown, quiet = self.split(patterns)
+            self.assertEqual(shown, [("ci_failed", None), ("changes_requested", "rev"), ("changes_requested", "ai"),
+                                     ("comment", "ai, alice, ci-user")])
+            self.assertEqual(quiet, [])
+
+
+def fake_search(prs, total=None, limit=1000):
+    """gh の代わり。GitHub の検索と同じく、limit 件より後ろは返さない。"""
+    calls = []
+
+    def gh(args):
+        if args[:2] == ["api", "user"]:
+            return ME + "\n"
+        fields = dict(a.split("=", 1) for a in args if "=" in a)
+        calls.append(fields)
+        if "user-review-requested" in fields["q"]:
+            nodes, count, start, end = [], 0, 0, 0
+        else:
+            start = int(fields.get("after", 0))
+            end = min(start + int(fields["n"]), len(prs), limit)
+            nodes, count = prs[start:end], len(prs) if total is None else total
+        return json.dumps({"data": {"search": {
+            "issueCount": count, "nodes": nodes,
+            "pageInfo": {"hasNextPage": end < min(len(prs), limit) and bool(nodes), "endCursor": str(end)}}}})
+
+    return gh, calls
+
+
+class SearchTest(unittest.TestCase):
+    def search(self, gh, page=20):
+        with mock.patch.object(watch, "gh", gh):
+            return watch.search(watch.OWN_QUERY, watch.OWN_SEARCH, page)
+
+    def events(self, gh):
+        err = io.StringIO()
+        with mock.patch.object(watch, "gh", gh), redirect_stderr(err):
+            return watch.github_events(dict(watch.DEFAULTS), NOW), err.getvalue()
+
+    def test_reads_every_page(self):
+        gh, calls = fake_search([pr(url=f"u{i}") for i in range(84)])
+        prs, read, total = self.search(gh)
+        self.assertEqual([p["url"] for p in prs], [f"u{i}" for i in range(84)])
+        self.assertEqual((read, total), (84, 84))
+        self.assertEqual([c.get("after") for c in calls], [None, "20", "40", "60", "80"])
+
+    def test_pr_on_two_pages_is_kept_once(self):
+        gh, _ = fake_search([pr(url="u1"), pr(url="u2"), pr(url="u2"), pr(url="u3")])
+        prs, read, total = self.search(gh, page=2)
+        self.assertEqual([p["url"] for p in prs], ["u1", "u2", "u3"])
+        self.assertEqual((read, total), (4, 4))
+
+    def test_complete_read_has_no_incomplete_event(self):
+        gh, _ = fake_search([pr(url=f"u{i}") for i in range(84)])
+        self.assertEqual(self.events(gh), ([], ""))
+
+    def test_over_the_limit_is_reported(self):
+        gh, _ = fake_search([pr(url=f"u{i}") for i in range(1005)])
+        [event], err = self.events(gh)
+        self.assertEqual(event["kind"], "incomplete")
+        self.assertIn("2026-11-05", event["key"])
+        self.assertIn("1005 件のうち 1000 件", event["title"])
+        self.assertIn("1005 件のうち 1000 件", err)
+
+    def test_unreadable_pr_is_reported(self):
+        gh, _ = fake_search([pr(url="u1"), None])
+        [event], _ = self.events(gh)
+        self.assertIn("2 件のうち 1 件", event["title"])
+
+
+class ConfigTest(unittest.TestCase):
+    def load(self, text):
+        err = io.StringIO()
+        with tempfile.TemporaryDirectory() as tmp, redirect_stderr(err):
+            if text is not None:
+                (Path(tmp) / "watch.json").write_text(text)
+            return watch.load_config(Path(tmp)), err.getvalue()
+
+    def test_missing_file_is_the_default(self):
+        self.assertEqual(self.load(None), (watch.DEFAULTS, ""))
+
+    def test_reads_quiet_branches(self):
+        cfg, err = self.load('{"quiet_branches": ["chore/bulk-*"]}')
+        self.assertEqual((cfg["quiet_branches"], cfg["work_start"], err), (["chore/bulk-*"], 9, ""))
+
+    def test_broken_file_falls_back(self):
+        for text in ("{", "[]"):
+            cfg, err = self.load(text)
+            self.assertEqual(cfg, watch.DEFAULTS)
+            self.assertIn("watch.json", err)
+
+    def test_wrong_type_falls_back_for_that_key(self):
+        cfg, err = self.load('{"quiet_branches": "chore/*", "work_end": 20}')
+        self.assertEqual((cfg["quiet_branches"], cfg["work_end"]), ([], 20))
+        self.assertIn("quiet_branches", err)
 
 
 class UnseenTest(unittest.TestCase):
@@ -155,6 +284,33 @@ class CommandTest(unittest.TestCase):
         logged = [json.loads(l) for l in (self.dir / "events.jsonl").read_text().splitlines()]
         self.assertEqual([e["key"] for e in logged], ["r1", "c2"])
         self.assertEqual(logged[0]["at"], NOW.isoformat(timespec="seconds"))
+
+    def test_quiet_events_are_recorded_but_not_shown(self):
+        (self.dir / "seen.txt").write_text("old\n")
+        event = {"source": "github", "kind": "ci_failed", "key": "x", "url": "u", "title": "t"}
+        _, out = self.run_main(["prs"], [dict(event, quiet=True)])
+        self.assertEqual(out, [])
+        self.assertEqual((self.dir / "seen.txt").read_text().split(), ["old", "x"])
+        self.assertFalse((self.dir / "events.jsonl").exists())
+        # 設定を外しても、あとからまとめて出ない。
+        _, out = self.run_main(["prs"], [event])
+        self.assertEqual(out, [])
+
+    def test_failed_page_records_nothing(self):
+        (self.dir / "seen.txt").write_text("old\n")
+        ok, _ = fake_search([pr(url=f"u{i}", commits={"nodes": [{"commit": {"statusCheckRollup": {"state": "FAILURE"}}}]})
+                             for i in range(30)])
+
+        def gh(args):
+            if "after=20" in args:
+                raise watch.GhError("timeout")
+            return ok(args)
+
+        out = io.StringIO()
+        with mock.patch.object(watch, "gh", gh), redirect_stdout(out), redirect_stderr(io.StringIO()):
+            self.assertEqual(watch.main(["prs"], now=NOW), 2)
+        self.assertEqual(out.getvalue(), "")
+        self.assertEqual((self.dir / "seen.txt").read_text(), "old\n")
 
     def test_dry_run_records_nothing(self):
         self.run_main(["prs", "--dry-run"], [{"kind": "ci_failed", "key": "x", "url": "u", "title": "t"}])

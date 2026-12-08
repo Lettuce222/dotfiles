@@ -256,7 +256,9 @@ Claude Code（2.1.322で確認）は、AskUserQuestionの選択肢のpreviewを�
 
 - `seen.txt`: 知らせ済みの出来事のkey。初回は今あるものを記録し、コメント以外だけを出す
 - `events.jsonl`: 知らせた出来事を1行に1つ追記する（`source`、`kind`、`key`、`url`、`title`、`at`）。あとでGTDの受信箱などから読めるよう、形を変えずに追記だけする
-- `watch.json`: 設定（無くてよい）。`ignore_authors`（コメントを知らせないbotなど）、`work_days`、`work_start`、`work_end`
+- `watch.json`: 設定（無くてよい）。`ignore_authors`（コメントを知らせないbotなど）、`quiet_branches`、`bot_authors`、`work_days`、`work_start`、`work_end`。読めないか値の型が違えば、標準エラーに理由を出し、既定の値で続ける
+- `quiet_branches`: 同じ形のPRをたくさん出したときに使う。headのブランチ名（`chore/bulk-*`のようなglobも書ける）が合う自分のPRは、CIの失敗とbotのコメント・変更要求を、記録だけして知らせない。人のコメントと変更要求は知らせる。GitHub上は普通のユーザーのCI用アカウントは、`bot_authors`にloginを書くとbotとみなす。`waiting`には影響しない
+- 検索はページ送りで読む（自分のPRは20件ずつ。50件だとGitHubの打ち切りの10秒に近い）。上限の1,000件などで全部を読めなければ、`incomplete`の出来事を1日1回出す
 - Slack は見張りの worker が利用できる検索ツールで読み、`watch.py seen slack` で新しいものだけに絞る。
 - `waiting`: lazygtdの連絡待ち（`list --json --box waiting --open`）のうち、`watch`がPRのURLだけのものについて、PRの状態とレビューを読む。すべてmerge・close済みなら`lazygtd watch-resolve … --by chore-hub-watch`で次の行動に戻して`resolved`を、まだ開いていれば`open`（PRごとの`state`・`reviewDecision`・`reviews`）を1行ずつ出す。レビューで待ちが解けたかの判断は見張りがする。`--dry-run`では戻さない。lazygtdを開いているあいだもPRを確かめさせるときは、TUIを`--watch-github <ghの絶対パス> --watch-private`で開いてもよい（lazygtdの`docs/pr-watch.md`）
 
