@@ -41,12 +41,12 @@
                         ]
                     },
                     {
-                        "description": "Ghostty で Ctrl-Space（tmux の prefix）を押したときに、英数キーも送信して IME をオフにする。",
+                        "description": "Ghostty と WezTerm で Ctrl-Space（tmux の prefix）を押したときに、英数キーも送信して IME をオフにする。",
                         "manipulators": [
                             {
                                 "conditions": [
                                     {
-                                        "bundle_identifiers": ["^com\\.mitchellh\\.ghostty$"],
+                                        "bundle_identifiers": ["^com\\.mitchellh\\.ghostty$", "^com\\.github\\.wez\\.wezterm$"],
                                         "type": "frontmost_application_if"
                                     }
                                 ],
@@ -76,6 +76,7 @@
                                     {
                                         "bundle_identifiers": [
                                             "^com\\.mitchellh\\.ghostty$",
+                                            "^com\\.github\\.wez\\.wezterm$",
                                             "^com\\.apple\\.Terminal$",
                                             "^com\\.stablyai\\.orca$"
                                         ],

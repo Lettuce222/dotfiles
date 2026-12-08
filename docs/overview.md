@@ -105,7 +105,7 @@ dotfiles/
 フォルダどうしは次のようにつながっている。
 
 1. Ghostty（`configs/ghostty/`）を開くと、fish（`configs/fish/`）が起動する。`conf.d/00-init.fish`がmise・direnv・zoxideを有効にし、miseが`configs/mise/config.local.toml`のツール（fzf、rg、gh、tmux、lazygitなど）をPATHに載せる。
-2. tmux（`configs/tmux/`）はprefixが`Ctrl-Space`。Ghosttyで押すとKarabiner（`configs/karabiner/`）が英数キーも送り、IMEをオフにする。`prefix g`でlazygit、`prefix e`でnvim、`prefix p`でPRのURLからworktreeを開く。
+2. tmux（`configs/tmux/`）はprefixが`Ctrl-Space`。GhosttyかWezTermで押すとKarabiner（`configs/karabiner/`）が英数キーも送り、IMEをオフにする。`prefix g`でlazygit、`prefix e`でnvim、`prefix p`でPRのURLからworktreeを開く。
 3. Claude Codeは`configs/claude/settings.json`で動きが決まる。tmuxのウィンドウ名に状態の印（🟡作業中、🔴確認待ち、🟢終わった）を付けるhook、外に出る文面を止めるhook、textlintのhookがここで配線される。hookの本体は`configs/agent/hooks/`にある。
 4. 窓口（`claude --bg -n orchestrator`）はbackgroundで常駐し、lazygtdのTUIを開いたとき（`configs/fish/functions/lazygtd.fish`）や見張りのworkerが、止まっていれば起こす。窓口と話すときは`orchestrator`コマンド（`configs/fish/functions/orchestrator.fish`）で今のターミナルにattachする。窓口は依頼ごとにbackgroundのworker（`claude --bg`）を起こし、見張りのworker`chore-hub-watch`が30分ごとにGitHubとSlackを読む。リポジトリを変えるworkerはそのリポジトリのworktreeで、ほかは`~/hub/workers/<worker名>/`で動く。決まりは`configs/agent/skills/`の`agents-orchestrator`・`agents-worker`・`agents-watch`の3つのskill。
    Codexを選んだマシンでは、`orchestrator`がCodexを窓口として開く。委任はCodexのサブエージェントを使う。
@@ -120,7 +120,7 @@ dotfiles/
 | --- | --- |
 | `install.sh` | セットアップの起点。Phase 1（sh）でHomebrew・fish・symlink・設定の生成、Phase 2（fish）でフォント・mise・textlint・アプリ（Slack、Ghostty、Raycastなど）・macOSのキーリピート |
 | `AGENTS.md` | このリポジトリの共通ルール。Claude Code と Codex の両方への対応、編集、Git、反映手順 |
-| `CLAUDE.md` | Claude Code が共通ルールを読み込むための入口 |
+| `CLAUDE.md` | Claude Code に共通ルール（`AGENTS.md`）を読み込ませる |
 | `README.md` | 新しいMacでのセットアップ手順と、含まれる設定の一覧 |
 | `.gitignore` | local設定、バックアップ（`*.bak.*`）、`node_modules`などを除く |
 
@@ -345,7 +345,7 @@ macOSのキー配置。`~/.config/karabiner`へsymlink。
 
 | ファイル | 役割 |
 | --- | --- |
-| `configs/karabiner/karabiner.json` | 有効な設定。Caps LockをControlに、OptionとCommandの単体押しで英数・かな、GhosttyでCtrl-Space（tmuxのprefix）を押すとIMEをオフ、Emacs風のキー、ChromeのCtrl-Tabを拡張機能へ |
+| `configs/karabiner/karabiner.json` | 有効な設定。Caps LockをControlに、OptionとCommandの単体押しで英数・かな、GhosttyとWezTermでCtrl-Space（tmuxのprefix）を押すとIMEをオフ、Emacs風のキー、ChromeのCtrl-Tabを拡張機能へ |
 | `configs/karabiner/assets/complex_modifications/` | Karabinerの画面から読み込むルールの元（Emacs風のキー、日本語環境向け、ChromeのCtrl-Tab、全角スペースを半角に） |
 
 ### `configs/wezterm/`
@@ -354,7 +354,7 @@ macOSとWindowsで使うターミナル。`~/.config/wezterm`へsymlink。
 
 | ファイル | 役割 |
 | --- | --- |
-| `configs/wezterm/wezterm.lua` | 配色、フォント、`Ctrl+\`と`Ctrl+-`での分割。WindowsではWSLのUbuntuでfishを開く。URLは修飾キー付きのクリックで、`http`と`https`だけを開く |
+| `configs/wezterm/wezterm.lua` | 配色、フォント、`Ctrl+\`と`Ctrl+-`での分割。WindowsではWSLのUbuntuでfishを開く。URLは修飾キー付きのクリックで、`http`と`https`だけを開く。macOSでは、キーをGhosttyの既定に合わせ、ウィンドウにフォーカスを当てるクリックを中のプログラムにも渡す |
 
 ### `configs/windows/`
 
