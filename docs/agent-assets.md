@@ -13,7 +13,7 @@ Claude Code と Codex の共通の指示とスキルは `configs/agent/` に置�
 
 共通ツールは `~/.config/dotfiles-agent` 経由でどちらからも使える。
 Codex のスキル配置からは、Claude のバックグラウンド worker と hooks を使う
-`agents-orchestrator`、`agents-worker`、`agents-thread`、`agents-watch` を除く。
+`agents-orchestrator`、`agents-worker`、`agents-watch` を除く。
 Codex の `orchestrator` は、`codex-orchestrator.md` を渡した Codex を今のターミナルで開く。
 定期見張りや承認用 hooks は下記の Claude 構成の機能。Codex では内蔵のサブエージェントと権限設定を使う。
 「その他」を選んだ CLI は、専用の引数や hooks を付けずに今のターミナルで開く。
@@ -201,7 +201,6 @@ Claude Code（2.1.322で確認）は、AskUserQuestionの選択肢のpreviewを�
 - `orchestrator`コマンド（`configs/fish/functions/orchestrator.fish`）: Claudeでは、backgroundの窓口が無ければ起こし、今のターミナル（Orcaのターミナルなど）に`claude attach <id>`で開く（←でagent view、Ctrl+Zでシェルへ戻る。窓口は動いたまま）。`orchestrator --terminal`は、前のように窓口（`claude -n orchestrator`）を今のターミナルで開く（backgroundの窓口が動いていれば断る）。CodexとほかのCLIは、窓口を今のターミナルで開く。tmuxと案件の一覧のペインは使わない（仕事の項目はlazygtdのTUIで見る）。窓口はauto modeで起動する。呼んだシェルのディレクトリと環境を変えないよう、子のfish（`--no-config`）で起動し、窓口のディレクトリに移ってから `configs/fish/agent-env.fish` を読み、mise と direnv（allow 済みの `.envrc`）の環境を取り込む。必要なら `AGENT_GH_WRAPPER_DIR` で独自の `gh` を指定できる。窓口とworkerの Bash ツールでは、SessionStart の hook（`gh-wrapper-env.py`）が同じ値で `gh` のラッパーを `PATH` の先頭に置く（`claude --bg` のセッションは呼んだシェルの環境を受け継がないため）。
 - `agents-orchestrator`（skill）: 窓口の決まり。起動時に`/agents-orchestrator`で読み込む。窓口は自分では作業せず、依頼ごとに`claude --bg -n <分類>-<対象>-<名前>`でworkerを起動する。リポジトリを変える作業は、ghqで探したリポジトリで`--worktree <worker名>`を付けて起動する（`<repo>/.claude/worktrees/<名前>`、ブランチ`worktree-<名前>`）。リポジトリに紐づかない作業は`~/hub/workers/<worker名>/`で起動する。依頼は「ゴール」「完了の条件」「やってよい範囲」で書き、1つのゴールは1人のworkerに調査から検証まで通しで任せる。起動したら`notify_when_idle`のSendMessageを送り、終わったworkerの続きは`--resume`で頼む。仕事の項目はlazygtdのCLIで読み書きし（書き込みには`--by orchestrator`）、話題は項目で答える（`lazygtd reply … --as agent`）。急ぎでないworkerの完了や見張りの知らせは項目への返事（未読で残る）に書くだけにし、「どうなった？」と聞かれたときに、未読の返事のある項目ごとにまとめて渡す。すぐに伝えるのは、期日がその日のもの、ユーザーの判断が無いとworkerが止まったままのもの、外に出す操作の承認待ちだけ
 - `agents-worker`（skill）: workerの決まり。窓口が依頼の先頭に`/agents-worker`を付けて読み込ませる。報告は窓口宛てに3行（1行目は「完了」「要判断」「送信の確認待ち」「ブロック」、2行目は「あなたの番:」、3行目は「資料:」のリンク）、workerはAskUserQuestionを使わない。人に判断を求めるときは、問いと選択肢（推奨を先頭に、選んだら何をするか）と資料のリンクを付けた「要判断」を窓口に送って止まる。承認の要らない判断は、同じ問いをlazygtdの問い（`lazygtd question-import`、kind `worker`）にも出し、報告に`lazygtd の問い: #<ID>`を書く。承認が要る実行をhookやauto modeに止められたときも、コマンドの全文と目的を付けた「要判断」を送り、承認が届いたら同じコマンドを実行し直す。それ以外で進めなくなったときは「ブロック」を送って止まる。取り消せる判断は推奨を選んで続け、`report.md`と完了の報告の「決めたこと」にまとめる。「要判断」で止まるのは、外に出す操作、取り消せない操作、依頼の前提が崩れたときだけ
-- `agents-thread`（skill）: `agents-worker`の古い名前。名前を変える前に起動したworkerや古い依頼の`/agents-thread`のために残し、読み込んだら`agents-worker`を読み込ませる。動いているworkerが片付いたら消す
 - `agents-watch`（skill）: 見張りのworker`chore-hub-watch`の決まり。窓口が起動時に`claude --bg -n chore-hub-watch "/loop 30m /agents-watch"`で起こす。監視時間帯だけ、GitHubの名指しのレビュー依頼と自分のPRの動き（CI失敗、変更要求、ほかの人のコメント）、Slackのpublic・privateチャンネルの自分宛てのメンションを読み、新しい出来事だけを、1行ごとに「急ぎ」（期日がその日のもの）か「急ぎでない」を付けて窓口に送る。GitHubとSlackには書き込まない。lazygtdの連絡待ちのうち、`watch`のPRがすべて閉じたものは`watch.py waiting`で次の行動に戻す（`--by chore-hub-watch`）
 
 窓口の振る舞いは`agents-orchestrator`の表にまとめている。

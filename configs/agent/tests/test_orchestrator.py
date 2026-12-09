@@ -18,7 +18,6 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[3]
 SKILLS = ROOT / "configs" / "agent" / "skills"
 WORKER = SKILLS / "agents-worker" / "SKILL.md"
-OLD_WORKER = SKILLS / "agents-thread" / "SKILL.md"
 ORCH = SKILLS / "agents-orchestrator" / "SKILL.md"
 FISH_FN = ROOT / "configs" / "fish" / "functions" / "orchestrator.fish"
 
@@ -58,14 +57,6 @@ class SkillRulesTest(unittest.TestCase):
         for line in WORKER.read_text(encoding="utf-8").splitlines():
             if "AskUserQuestion" in line:
                 self.assertIn("使わない", line, line)
-
-    def test_old_skill_name_defers_to_agents_worker(self):
-        # 名前を変える前に起動した worker の /agents-thread を、agents-worker に回す
-        text = OLD_WORKER.read_text(encoding="utf-8")
-        self.assertIn("name: agents-thread", text)
-        self.assertIn("disable-model-invocation: true", text)
-        self.assertIn("Skill ツールで `agents-worker` を読み込み", text)
-        self.assertNotIn("/agents-thread", ORCH.read_text(encoding="utf-8"))
 
     def test_worker_reports_decisions_to_orchestrator(self):
         text = WORKER.read_text(encoding="utf-8")

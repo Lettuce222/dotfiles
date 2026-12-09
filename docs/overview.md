@@ -141,7 +141,6 @@ Claude CodeとCodexに読ませる指示・skill、Claude専用hook。配線と�
 | --- | --- | --- |
 | `configs/agent/skills/agents-orchestrator/` | 窓口が起動時に読む。依頼を自分で作業せずゴール単位でworkerに任せる、仕事の項目をlazygtdのCLIで持つ（話題は項目で答える、ユーザーの番・待ち・資料の書き方、workerと項目の結び）、急ぎでない知らせを項目への返事にためて聞かれたときにまとめて渡す、承認の要る操作、用が済んだworkerを聞かずに`claude rm`で片付けて続きは新しいworkerに項目の資料から始めさせること | `scripts/ensure_orchestrator.py`: backgroundの窓口が動いていなければ、止まった窓口を`--resume`で続けるか新しく起動する（端末の窓口が動いていれば起こさない）。`scripts/lazygtd_events.py`: lazygtdの動き（inboxの新しい項目、ユーザーの返事、workerの決まっていないagentの項目、TUIでの問いの答え）を窓口に知らせる。窓口がbackgroundのBashで`wait`を動かし、出来事が出たら1種類1行で出して終わる。`forward`は「エージェントへ」の発言をworkerへそのまま渡す文と届けたと記録するコマンドを出し、`answer`は問いの答えをDBから読むだけで出し、`record`は窓口で聞いた答えをlazygtdに書く。`scripts/gtd.py`: lazygtdに移す前のhub v2の項目（`~/hub/gtd/items/<id>.md`）を読むだけの口（`json`・`show`） |
 | `configs/agent/skills/agents-worker/` | 窓口が起こしたworkerが読む。ゴールを通しで進め、取り消せる判断は推奨で決めて「決めたこと」にまとめること、報告の形（完了・要判断・送信の確認待ち・ブロック）、AskUserQuestionを使わないこと、署名つきのコミットの決まり（署名を外さず、止まったら報告する）、すぐ片付けられても続けられるよう報告と成果物を`~/hub/workers/<worker名>/report.md`に残すこと | なし |
-| `configs/agent/skills/agents-thread/` | `agents-worker`の古い名前。名前を変える前に起動したworkerや古い依頼の`/agents-thread`のために互換の別名として残し、読み込むと`agents-worker`に従わせる。動いているworkerが片付いたら消す | なし |
 | `configs/agent/skills/agents-watch/` | 見張りのworkerが30分ごとに読む。GitHubのレビュー依頼・自分のPRの動き、Slackのメンションを、急ぎかどうかを付けて窓口へ知らせる。lazygtdの連絡待ちのPRが閉じていたら、項目を次の行動に戻す | `scripts/watch.py`: `gh api graphql`で読むだけ。知らせ済みの記録。`waiting`はlazygtdの連絡待ちの`watch`のPRを読み、すべて閉じたものを`lazygtd watch-resolve`で戻す |
 | `configs/agent/skills/commit-push/` | 未コミットの変更を意図ごとにコミットしてpushする | なし |
 | `configs/agent/skills/gh-fix-ci/` | GitHub ActionsのPR checkの失敗を調べて直す | なし |
@@ -189,7 +188,7 @@ Claude CodeとCodexに読ませる指示・skill、Claude専用hook。配線と�
 | `configs/agent/tests/test_ensure_orchestrator.py` | `ensure_orchestrator.py`（動いている・端末の窓口・止まった窓口・続けてもすぐ止まる・止めてあるときの扱い） |
 | `configs/agent/tests/test_agents_watch.py` | `watch.py`（lazygtdの連絡待ちの扱いも） |
 | `configs/agent/tests/test_md_to_gdocs.py` | `md_to_gdocs.py` |
-| `configs/agent/tests/test_orchestrator.py` | `orchestrator`が開くCLIと引数・ディレクトリ（Claudeではbackgroundの窓口を起こしてattachする）、lazygtdのTUIを開くとbackgroundの窓口を起こすこと、workerがAskUserQuestionを使わないこと、workerのコミットの決まり、`agents-thread`が`agents-worker`に回すこと、スキルが消した仕組み（`gtd.py`の書き込み・`cases.py`・`asks.py`・デスク）に戻らずlazygtdを使うこと |
+| `configs/agent/tests/test_orchestrator.py` | `orchestrator`が開くCLIと引数・ディレクトリ（Claudeではbackgroundの窓口を起こしてattachする）、lazygtdのTUIを開くとbackgroundの窓口を起こすこと、workerがAskUserQuestionを使わないこと、workerのコミットの決まり、スキルが消した仕組み（`gtd.py`の書き込み・`cases.py`・`asks.py`・デスク）に戻らずlazygtdを使うこと |
 
 `~/hub/`（窓口の作業場所、リポジトリに紐づかないworkerの作業場所`~/hub/workers/`、承認の記録、見張りと知らせの状態、lazygtdに移す前の案件と項目の保存）と、lazygtdのDB（仕事の項目）はdotfilesの外にあり、追跡しない。前の窓口（hub、hub-dash）は消してあり、中身はtag `hub-v1-20261104`で見られる。
 

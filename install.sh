@@ -486,7 +486,7 @@ link_agent_skills() {
         skill_name=$(basename "$skill_dir")
         # These skills use claude --bg, claude agents and Claude-specific hooks.
         case "$agent_provider:$skill_name" in
-            codex:agents-orchestrator|codex:agents-worker|codex:agents-thread|codex:agents-watch) continue ;;
+            codex:agents-orchestrator|codex:agents-worker|codex:agents-watch) continue ;;
         esac
         place_agent_link "$skill_dir" "$skills_dest/$skill_name"
     done
