@@ -134,7 +134,7 @@ worker（`claude --bg`で起動したbackgroundのセッション）の画面は
 - `lazygtd-approval.py`は、次のすべてを確かめてから、問いの中身から記録を1件書く（`question`に問いのID、`source: "lazygtd"`）
   - tokenのファイル（`LAZYGTD_APPROVAL_TOKEN_FILE`）の中身が、JSONの`token`と同じ
   - 親が`~/.local/bin/lazygtd`の実体で、その親がシェル（fish・zsh・bash・sh）。`script`やpythonなどのptyの中で動かしたlazygtdは断る
-  - 祖先にClaude Code（`claude`、`…/claude/versions/…`、npmの`claude-code`）が無く、`/usr/bin/login`（Orcaの端末）か、いつものtmuxのサーバー（`-L`・`-S`なし）がある
+  - 祖先にClaude Code（`claude`、`…/claude/versions/…`、npmの`claude-code`）が無く、`/usr/bin/login`（OrcaとGhosttyの端末。WezTermは`wezterm.lua`の`default_prog`で通す）か、いつものtmuxのサーバー（`-L`・`-S`なし）がある
   - 下書きがあれば、今の中身のsha256が問いのものと同じ。Bashのコマンドが読む本文のファイル（`--body-file`など）は、問いの下書きだけ。MCPの本文は下書きの中身
   - `action.worker`がworkerの名前の形（英数字・`.`・`_`・`-`の64文字まで、`orchestrator`でない）。まだ起動していないworkerでもよい。窓口は承認のあとにそのworkerを起動して実行させることがあるため。記録はその名前のbackgroundのセッションでしか使えず、30分で切れる
 - 窓口は`lazygtd_events.py`の知らせ（「承認の問いに答えがありました」）を受け、`lazygtd_events.py answer <ID>`の`approved`がtrue（選択肢1で、その問いの記録がある）のときだけ、記録のとおりに実行する（workerの操作なら、workerに実行し直させる）
@@ -165,6 +165,8 @@ lazygtdにも、外のhookが期限付きの許可の問いを書いて答えを
 - OrcaのCLIは、読むだけのサブコマンド（`status`、`worktree ps/list/show/current`、`terminal list/read/show`、`agent list/show/read`、`plugin list/logs/validate/inspect/test/check/types/release-entry/shot`、`repo list/show`、`project list`、`agent-context`、`--help`）だけを通す。`orca computer`、`orca terminal send`、`orca plugin dev request`・`dev load`・`install`・`update`・`enable`・`catalog add`などは止める。`orca plugin shot`も`--act`・`--scenario`を付けたものはパネルを押すので止める。CLIはパスで呼ばれても、`sh -c`・`eval`・`$(...)`の中でも見る
 - `osascript`は、System Eventsや`click`・`keystroke`・`key code`を含むスクリプトを止める。`-e`の文と、渡されたファイルの中身を読む。読めないファイルや標準入力から読むものも止める。`cliclick`はいつも止める
 - tmuxは、ペインに打ち込むコマンド（`send-keys`、`send-prefix`、`paste-buffer`）、ファイルや標準入力からコマンドを読むもの（`source-file`、`tmux -C`）を止める。`\;`で続けたものや`if-shell`の中も見る。`-L`・`-S`で別のサーバーを選んだものは通す
+- WezTermは、読むだけのもの（`cli list/list-clients/get-text/get-pane-direction`、`show-keys`、`ls-fonts`、`--help`）だけを通す。`cli send-text`・`spawn`・`split-pane`、`start`、`wezterm-gui`、`wezterm-mux-server`、`open`での起動、`nc`と`socat`でのsocketへの接続は止める
+- `wezterm.lua`の書き換えは止めない。中のLuaは画面に文字を打てるので、自動の読み直しを切ってある。それでも、開き直したとき、Cmd+Rを押したとき、macOSの外観（ライト・ダーク）が変わったときに読まれる
 - 止めたものは、そのセッション向けの承認の記録（`approvals.py`）と一致すれば1回だけ通す。無ければ`ask`を返し、対話のセッションでは人がダイアログで決め、workerでは`approval-gate.py`が「要判断」に回す。`approval-gate.py pre`はこれらの呼び出しの記録を使わない（2つのhookで同じ記録を取り合わないように）
 - 見るのはコマンドラインだけで、実行するスクリプトの中や、nodeから動かしたOrcaのCLIは見えない。同じユーザーで動くので、間違いと素直な試みを止めるもので、サンドボックスではない
 

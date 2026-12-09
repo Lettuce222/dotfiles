@@ -19,7 +19,12 @@ own operation. This hook stops the commands that do that, in every session:
   - tmux commands that type into a pane (send-keys, send-prefix,
     paste-buffer), that run commands from a file or stdin (source-file,
     `tmux -C`), on the server everyone works in. `-L` and `-S` pick another
-    server, so tests that use them pass.
+    server, so tests that use them pass;
+  - WezTerm: every `wezterm`, `wezterm-gui` and `wezterm-mux-server` call
+    except the ones that only read (cli list, list-clients, get-text,
+    get-pane-direction, show-keys, ls-fonts, help), `open` of the app, and
+    nc or socat on its socket. A pane opened this way is not under Claude
+    Code, so lazygtd-approval.py would take it for a person's terminal.
 
 When a command is stopped, a one-shot approval for this exact call and this
 session (approvals.py) lets it through once, as for gh writes. Without one the
@@ -29,8 +34,9 @@ approval-gate.py leaves these calls to this hook, so the two never take the
 same record.
 
 Only the command line is read. Commands inside scripts the command runs, the
-Orca CLI started through node, and code written to do the same are not seen:
-the agents run as the same user, so this catches mistakes and plain attempts;
+Orca CLI started through node, and code written to do the same are not seen.
+Nor are edits of wezterm.lua, whose Lua can type into a pane once WezTerm
+reads it: the agents run as the same user, so this catches mistakes and plain attempts;
 it is not a sandbox.
 """
 
@@ -196,8 +202,60 @@ def tmux_problem(args):
     return None
 
 
+WEZTERM_NAMES = {"wezterm", "wezterm-gui", "wezterm-mux-server"}
+WEZTERM_READS = {"help", "ls-fonts", "show-keys", "shell-completion"}
+WEZTERM_CLI_READS = {"help", "list", "list-clients", "get-text", "get-pane-direction"}
+WEZTERM_VALUE_OPTS = {"--config-file", "--config", "--class"}
+WEZTERM_HELP = {"-h", "--help", "-V", "--version"}
+WEZTERM_APP = re.compile(r"^wezterm$|(^|/)wezterm\.app/*$|^com\.github\.wez\.wezterm$|/wezterm\.app/contents/macos/", re.I)
+WEZTERM_SOCKET = re.compile(r"WEZTERM_UNIX_SOCKET|wezterm/|gui-sock", re.I)
+
+
+def skip_wezterm_options(args):
+    """The arguments from the first subcommand, or from a help or version flag."""
+    i = 0
+    while i < len(args) and args[i].startswith("-") and args[i] not in WEZTERM_HELP:
+        i += 2 if args[i] in WEZTERM_VALUE_OPTS else 1
+    return args[i:]
+
+
+def wezterm_problem(name, args):
+    """Anything but a known read: with no subcommand, WezTerm opens a window."""
+    rest = skip_wezterm_options(args)
+    if rest and rest[0] in WEZTERM_HELP:
+        return None
+    if not rest or name == "wezterm-mux-server":
+        return name
+    # Help right after the subcommand only: later it may belong to the program to run.
+    if rest[0] in WEZTERM_READS or rest[1:2] in (["-h"], ["--help"]):
+        return None
+    if rest[0] != "cli":
+        return f"{name} {rest[0]}"
+    sub = skip_wezterm_options(rest[1:])
+    if not sub or sub[0] in WEZTERM_CLI_READS | WEZTERM_HELP or sub[1:2] in (["-h"], ["--help"]):
+        return None
+    return f"{name} cli {sub[0]}"
+
+
+def open_problem(args):
+    """`open` that starts WezTerm by name, bundle ID or path. `open -R` only shows it in Finder."""
+    if "--args" in args:
+        args = args[: args.index("--args")]
+    if "-R" in args:
+        return None
+    for arg in args:
+        # -a and -b may be joined to their value (-aWezTerm, -nbcom.github.wez.wezterm).
+        joined = re.match(r"-[A-Za-z]*?[ab](.+)$", arg)
+        if WEZTERM_APP.search(arg) or (joined and WEZTERM_APP.search(joined.group(1))):
+            return "open での WezTerm の起動"
+    return None
+
+
 HEREDOC = re.compile(r"<<-?\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1")
-RAW_CALL = re.compile(r"(^|[\s;&|(`])(?:\S*/)?(orca|cliclick|osascript)(?=\s|$)|\btmux\b.*\b(send|paste|source)")
+RAW_CALL = re.compile(
+    r"(^|[\s;&|(`])(?:\S*/)?(orca|cliclick|osascript|(?i:wezterm(-gui|-mux-server)?))(?=\s|$)"
+    r"|\btmux\b.*\b(send|paste|source)|\bopen\b.*(?i:wezterm)"
+)
 
 
 def split_heredocs(command):
@@ -235,7 +293,7 @@ def problems(command):
     except ValueError:
         # Unparsable (unbalanced quotes): look at the raw text conservatively.
         if RAW_CALL.search(command):
-            out.append("読めないコマンドの中の orca・osascript・cliclick・tmux")
+            out.append("読めないコマンドの中の orca・osascript・cliclick・tmux・wezterm")
         return out
     for argv in argvs:
         name = os.path.basename(argv[0])
@@ -251,6 +309,12 @@ def problems(command):
                 found = "osascript の UI 操作"
         elif name == "tmux":
             found = tmux_problem(args)
+        elif name.lower() in WEZTERM_NAMES:  # macOS file names ignore case
+            found = wezterm_problem(name.lower(), args)
+        elif name == "open":
+            found = open_problem(args)
+        elif name in ("nc", "ncat", "socat") and any(WEZTERM_SOCKET.search(a) for a in args):
+            found = "WezTerm の socket への接続"
         elif name in TMUX_TYPING_NAMES and name.startswith(("send", "paste")):
             # A tmux command after an escaped `\;`, split off by the shell splitter.
             found = f"tmux {name}"
@@ -287,7 +351,7 @@ def main(argv=None):
     if data.get("tool_name") != "Bash":
         return 0
     command = (data.get("tool_input") or {}).get("command") or ""
-    if not re.search(r"orca|osascript|cliclick|tmux|send|paste", command):
+    if not re.search(r"orca|osascript|cliclick|tmux|send|paste|gui-sock|(?i:wezterm)", command):
         return 0
     found = problems(command)
     if not found:

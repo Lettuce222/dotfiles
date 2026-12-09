@@ -191,6 +191,80 @@ class AgentUiGuardTest(unittest.TestCase):
         ):
             self.assertPasses(command)
 
+    # --- WezTerm ---
+
+    def test_wezterm_control_is_stopped(self):
+        app = "/Applications/WezTerm.app/Contents/MacOS"
+        for command in (
+            "wezterm cli send-text --pane-id 0 --no-paste y",
+            "wezterm cli spawn -- fish",
+            "wezterm cli split-pane",
+            "wezterm cli kill-pane --pane-id 0",
+            "wezterm cli activate-pane --pane-id 0",
+            "wezterm cli proxy",
+            "wezterm cli --prefer-mux --class x send-text y",
+            "wezterm cli send-text -- --help",
+            "wezterm -n --config-file /tmp/x.lua cli send-text y",
+            "wezterm --config 'a=1' start",
+            "wezterm",
+            "wezterm start -- fish -c lazygtd --help",
+            "wezterm connect unix",
+            "wezterm ssh localhost",
+            "wezterm-gui",
+            "wezterm-gui start",
+            "wezterm-mux-server --daemonize",
+            f"{app}/wezterm cli send-text y",
+            f"{app}/wezterm-gui & disown",
+            "/applications/wezterm.app/contents/macos/WezTerm-GUI start",
+            "WEZTERM_UNIX_SOCKET=/tmp/gui-sock-1 wezterm cli send-text y",
+            "printf y | wezterm cli send-text --pane-id 0",
+            "nohup wezterm start",
+            "fish -c 'wezterm cli send-text y'",
+            "bash <<'EOF'\nwezterm cli send-text y\nEOF",
+            "wezterm cli send-text 'it''s",
+            "open -a WezTerm",
+            "open -na wezterm --args start -- fish",
+            "open -aWezTerm",
+            "open -b com.github.wez.wezterm",
+            "open /Applications/WezTerm.app",
+            "open /Applications/WezTerm.app/",
+            "open -a /Applications/WezTerm.app x.command",
+            f"open {app}/wezterm-gui",
+            "nc -U ~/.local/share/wezterm/gui-sock-123",
+            "nc -U \"$WEZTERM_UNIX_SOCKET\"",
+            "socat - UNIX-CONNECT:/tmp/gui-sock-123",
+        ):
+            self.assertStopped(command)
+
+    def test_wezterm_reads_pass(self):
+        for command in (
+            "wezterm --version",
+            "wezterm -V",
+            "wezterm --help",
+            "wezterm start --help",
+            "wezterm cli --help",
+            "wezterm cli send-text --help",
+            "wezterm cli list --format json",
+            "wezterm cli get-text --pane-id 0",
+            "wezterm --config-file configs/wezterm/wezterm.lua show-keys --lua",
+            "wezterm ls-fonts",
+            "cat ~/.config/wezterm/wezterm.lua",
+            "grep -rn 'wezterm cli send-text' configs",
+            "git diff -- configs/wezterm/wezterm.lua",
+            "git commit -m 'feat(wezterm): open -a WezTerm'",
+            "brew info --cask wezterm",
+            "ls /Applications/WezTerm.app",
+            "pgrep -fl wezterm-gui",
+            "open https://wezterm.org/config/files.html",
+            "open https://github.com/wezterm/wezterm",
+            "open ~/.config/wezterm",
+            "open ~/.config/wezterm/wezterm.lua",
+            "open -R /Applications/WezTerm.app",
+            "open -a Safari https://github.com/wezterm/wezterm/issues/1",
+            "nc -z localhost 80",
+        ):
+            self.assertPasses(command)
+
     def test_unrelated_commands_pass(self):
         self.assertPasses("git status")
         self.assertPasses("ls ~/.config/orca/plugins")

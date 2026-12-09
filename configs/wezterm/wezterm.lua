@@ -27,6 +27,16 @@ if is_mac then
   -- the screen is unlocked on macOS 26 (wezterm/wezterm#7291).
   config.front_end = 'WebGpu'
 
+  -- Start the shell through login, as Ghostty and Terminal do. The approval
+  -- hook of lazygtd (lazygtd-approval.py) looks for it above the TUI.
+  config.default_prog = {
+    '/usr/bin/login', '-flp', os.getenv 'USER',
+    '/bin/bash', '--noprofile', '--norc', '-c', 'exec -l "${SHELL:-/bin/zsh}"',
+  }
+  -- Lua in this file can type into a pane, so an edit must not take effect in
+  -- the running WezTerm by itself. Cmd+R reads the file again.
+  config.automatically_reload_config = false
+
   -- The click that focuses the window also reaches the program in it, so one
   -- click opens a link in a TUI. It applies to every TUI, not only to links.
   config.swallow_mouse_click_on_window_focus = false

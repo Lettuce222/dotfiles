@@ -166,7 +166,7 @@ Claude CodeとCodexに読ませる指示・skill、Claude専用hook。配線と�
 | `configs/agent/hooks/lazygtd-approval.py` | lazygtdのTUIで承認・送信の確認の問いに「承認する」を選んだとき（`lazygtd --on-approval`） | 呼んだのが人の端末のlazygtdのTUIかをプロセスの親子で確かめ、問いの中身から承認の記録を1件書く |
 | `configs/agent/hooks/lazygtd_fast_lane.py` | `external-post-guard.py`と`approval-gate.py`が読む | Lettuce222/lazygtdの変更の流れ（`--repo Lettuce222/lazygtd`の`gh pr create`・`merge`、lazygtdのcheckoutからの`git push origin <ref>:main`、mainにある`scripts/install-local.sh`）を、承認の記録なしで通すかを決める |
 | `configs/agent/hooks/tmux-socket-guard.py` | Bashの実行前 | いつも使っているtmuxサーバーを止めるコマンドを止める |
-| `configs/agent/hooks/agent-ui-guard.py` | Bashの実行前 | 人が押すボタンやほかのセッションへの入力に届くコマンド（読むだけでないOrcaのCLI、osascriptのUI操作、cliclick、いつものtmuxサーバーへのsend-keys）を確認に回す。承認の記録があれば通す |
+| `configs/agent/hooks/agent-ui-guard.py` | Bashの実行前 | 人が押すボタンやほかのセッションへの入力に届くコマンド（読むだけでないOrcaのCLI、osascriptのUI操作、cliclick、いつものtmuxサーバーへのsend-keys、読むだけでないWezTermのCLIと起動）を確認に回す。承認の記録があれば通す |
 | `configs/agent/hooks/ask-preview-guard.py` | AskUserQuestionの前 | 全部は表示されないpreview（2000文字超え、端末に収まらない行数）と、上の返事を参照する問いを止める。`--check <file>`で下書きを確かめ、`--pages <file>`で本文をpreviewのページに分ける |
 | `configs/agent/hooks/gh-wrapper-env.py` | セッションの開始（起動・resume・`/clear`・compact） | `AGENT_GH_WRAPPER_DIR`（無ければfishの設定から読む）に`gh`があれば、Bashツールの`PATH`の先頭に置く。`claude --bg`のセッションは環境をdaemonから受け継ぐため、ラッパーより前にmiseの`gh`が来ることがある |
 
