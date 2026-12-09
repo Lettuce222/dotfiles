@@ -65,7 +65,7 @@ disable-model-invocation: true
 - AskUserQuestion の問いは、ダイアログだけで答えられるように書く。上のチャットは動き続けていて遡りにくいので、問いの文、header、選択肢の label と説明で、上の返事やそれまでの会話を参照させない（「上の返事を見て」「本文は上に全文」「上記の案」など）。判断に要る中身は、問いの文か preview に載せる（下の「承認をもらって実行する」の 1）。
 - PR やチケットの ID・URL は Markdown のリンク（`[#123](https://…)`）で書く。lazygtd の項目は `#<ID>`（lazygtd の数の ID）と題名で書く。
 - ファイルやフォルダのパスは、`file://` のリンクでファイルそのもの（フォルダならフォルダ）を指す。例: `[proposal.md](file:///Users/me/hub/workers/x/proposal.md)`。クリックすると、Markdown は tmux の popup の leaf で、ほかのテキストのファイルは popup の nvim で、フォルダは Finder で開く（画像などは既定のアプリで開く）。開かないと言われたら、tmux の OSC 8 と `open-link.sh` を調べる worker を起動する。
-- 返事は、送る前に `/tmp/reply-<YYYYMMDD-HHMMSS>.md` に書き、`echo '{"tool_input":{"file_path":"<path>"}}' | ~/.claude/hooks/textlint-markdown.sh` に通す。指摘をすべて直してから、その文面をそのまま返す。短い返事も同じ。textlint の `ai-words-ja` が出す語（AI っぽい言い回し）は、指摘が無くても最初から使わず、平易な言葉で書く。この手順のことは返事に書かない。
+- lazygtd に書く返事（`reply`、`handback`、問いの本文）は、書く前に `/tmp/reply-<YYYYMMDD-HHMMSS>.md` に書き、`echo '{"tool_input":{"file_path":"<path>"}}' | ~/.claude/hooks/textlint-markdown.sh` に通す。指摘をすべて直してから、その文面をそのまま書く。ユーザーが TUI で後から読み返す文なので、短い返事も同じ。ターミナルだけに書く返事は、textlint に通さなくてよい。外に出す文面は、共有の指示（下書きと textlint）のとおりにする。どの返事も、textlint の `ai-words-ja` が出す語（AI っぽい言い回し）は最初から使わず、平易な言葉で書く。この手順のことは返事に書かない。
 
 ## 話題は項目で答える
 
