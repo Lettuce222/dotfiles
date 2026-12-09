@@ -516,6 +516,34 @@ class ApprovalTest(unittest.TestCase):
         worker_question = f"lazygtd question-import {root / 'worker.json'}"
         self.assertEqual(self.gate("pre", {"command": worker_question}).stdout.strip(), "")
 
+    def test_approval_question_with_a_body_file_needs_its_draft(self):
+        # lazygtd-approval.py refuses such a question when the user approves it, so the import stops it.
+        root = Path(self.tmp.name)
+        body = root / "pr-body.md"
+        body.write_text("本文\n")
+        other = root / "other.md"
+        other.write_text("x\n")
+        pr = f"gh pr create --repo o/r --head b --title t --body-file {body}"
+
+        def imported(name, **question):
+            path = root / f"{name}.json"
+            path.write_text(json.dumps({"kind": "approval", "title": "x", "body": "x", **question}))
+            r = self.gate("pre", {"command": f"lazygtd question-import {path}"}, session=ORCH)
+            return self.decision(r) if r.stdout.strip() else None
+
+        self.assertEqual(imported("no-draft", command=pr, action={"type": "bash", "worker": "w-1"}), "deny")
+        self.assertEqual(imported("no-action", command=pr), "deny")
+        self.assertEqual(imported("other-draft", command=pr, draft_path=str(other), draft_sha256="0"), "deny")
+        self.assertEqual(
+            imported("send", command=pr, kind="send", destination="https://example.com/x", draft_path=str(other), draft_sha256="0"),
+            "deny",
+        )
+        self.assertIsNone(imported("with-draft", command=pr, draft_path=str(body), draft_sha256="0"))
+        self.assertIsNone(imported("no-body", command="gh pr ready 3 --repo o/r"))
+        self.assertIsNone(imported("mcp", action={"type": "mcp", "tool": "mcp__x__y", "params": {}}))
+        r = self.gate("pre", {"command": f"lazygtd question-import {root / 'no-draft.json'}"}, session=ORCH)
+        self.assertIn("draft_path", json.loads(r.stdout)["hookSpecificOutput"]["permissionDecisionReason"])
+
     def test_show_finds_only_the_record_written_for_a_lazygtd_question(self):
         path = self.approve("bash", "--command", "git push origin HEAD:main")
         show = lambda n: subprocess.run(

@@ -138,13 +138,13 @@ def runs_approval_hook(tool_name, tool_input):
     return tool_name == "Bash" and bool(RUNS_APPROVAL_HOOK.search(tool_input.get("command") or ""))
 
 
-def imported_kinds(command, cwd=None):
-    """Kinds of the question files `lazygtd question-import FILE` would register."""
+def imported_questions(command, cwd=None):
+    """The question files `lazygtd question-import FILE` would register."""
     try:
         words = shlex.split(command)
     except ValueError:
-        return set()
-    kinds = set()
+        return []
+    out = []
     for i, word in enumerate(words[:-1]):
         if word != "question-import":
             continue
@@ -156,8 +156,39 @@ def imported_kinds(command, cwd=None):
         except (OSError, ValueError):
             continue
         if isinstance(data, dict):
-            kinds.add(data.get("kind"))
-    return kinds
+            out.append(data)
+    return out
+
+
+def imported_kinds(command, cwd=None):
+    """Kinds of the question files `lazygtd question-import FILE` would register."""
+    return {q.get("kind") for q in imported_questions(command, cwd)}
+
+
+def same_file(a, b):
+    return os.path.realpath(os.path.expanduser(a)) == os.path.realpath(os.path.expanduser(b))
+
+
+def unapprovable_body(question):
+    """A body file the question's command reads but lazygtd-approval.py would refuse, or None.
+
+    The TUI's hook only approves a command whose body files are the question's draft
+    (draft_path and draft_sha256), so the user's answer would fail. Caught at import.
+    """
+    if question.get("kind") not in APPROVAL_KINDS or not isinstance(question.get("command"), str):
+        return None
+    action = question.get("action")
+    if isinstance(action, dict) and action.get("type") not in (None, "bash"):
+        return None
+    try:
+        files = approvals.body_files(question["command"])
+    except ValueError:
+        return None
+    draft = question.get("draft_path")
+    for f in files:
+        if not isinstance(draft, str) or not same_file(f, draft):
+            return f
+    return None
 
 
 def imports_approval(tool_name, tool_input, cwd=None):
@@ -308,6 +339,21 @@ def on_pre(data):
             },
         )
         return 0
+
+    if tool_name == "Bash" and "question-import" in (tool_input.get("command") or ""):
+        for question in imported_questions(tool_input.get("command") or "", data.get("cwd")):
+            body = unapprovable_body(question)
+            if body:
+                emit(
+                    "PreToolUse",
+                    {
+                        "permissionDecision": "deny",
+                        "permissionDecisionReason": f"問いのコマンドが本文のファイル（{body}）を読みますが、問いの下書きではありません。"
+                        "このままでは、ユーザーが TUI で承認しても lazygtd-approval.py が断ります。"
+                        "問いに draft_path（そのファイルの絶対パス）と draft_sha256（shasum -a 256 の値）を足してから登録してください。",
+                    },
+                )
+                return 0
 
     # gh writes are left to external-post-guard.py, which checks the prose first.
     if fast_lane(tool_name, tool_input, data, include_gh=False):

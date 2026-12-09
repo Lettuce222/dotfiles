@@ -134,6 +134,7 @@ worker の作業が終わり、ユーザーが確かめる番になったら、�
    ```
 
    - 本文を送る操作は kind `send` にし、`destination`（送り先のリンク）、`draft_path`（下書きの絶対パス）、`draft_sha256`（`shasum -a 256 <下書き>` の値）を足す。gh で送るなら `command` に `gh … --body-file <下書き>` を書く。コマンドが読む本文のファイルは、その下書きだけにする。
+   - kind `approval` でも、コマンドが本文のファイルを読むとき（`gh pr create --body-file <ファイル>` など）は、`draft_path` と `draft_sha256` を足す。無いと、ユーザーが承認しても TUI の hook が断るので、`approval-gate.py` が登録を止める。
    - MCP で送るものは `command` を書かず、`action` を `{"type": "mcp", "tool": "<MCP のツール名>", "params": {<本文以外の引数>}, "body_key": "<本文の key>", "worker": null}` にする。本文の無い呼び出し（リアクション、状態の変更）は、`draft_path`・`draft_sha256`・`body_key` を省く。
    - 本文が入れ子のオブジェクトの中にあるとき（Confluence の `body: {"format": "markdown", "value": <本文>}`、Jira の editJiraIssue の `fields.description`）は、`body_key` を `body.value` のような道で書き、同じオブジェクトのほかの部分は `params` に書く（`"params": {…, "body": {"format": "markdown"}}, "body_key": "body.value"`）。呼ぶときは、その道に下書きの中身を入れる。
    - `command` には、このあと Bash に渡すコマンドを 1 文字も変えずに書く。`cd … &&` や `2>&1` を足さない。本文は `--body` で書かずに `--body-file <下書き>` で渡す。

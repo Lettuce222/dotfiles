@@ -103,6 +103,7 @@ worker（`claude --bg`で起動したbackgroundのセッション）の画面は
   - 窓口以外のセッションがlazygtdの問いに答える呼び出し（`lazygtd questions <ID> <番号>`、`question-reply`、`question-reason`、`lazygtd_events.py record`）をdenyする。答えるのは人（lazygtdのTUI）か、AskUserQuestionで聞いた窓口だけ。workerが自分の問いに答えると、ユーザーを飛ばすことになるため。問いの一覧（`lazygtd questions`）、登録（`question-import`）、答えを読む`lazygtd_events.py answer`は止めない
   - どのセッションでも、`lazygtd-approval.py`を実行するBash（コマンドの頭か、`python3`・`env`などのあとにそのファイルがあるもの）をdenyする。読む・コミットするだけのコマンドは止めない
   - 窓口以外のセッションが、kind `approval`・`send`の問いを`lazygtd question-import <ファイル>`で出すのをdenyする（ファイルのJSONの`kind`を読む）
+  - 窓口でも、kind `approval`・`send`の問いのコマンドが`draft_path`でない本文のファイル（`--body-file`など）を読むなら、登録をdenyする。`lazygtd-approval.py`は、そういう問いを承認のときに断るため
   - そのセッション向けの記録と一致すれば`allow`を返して記録を消す。ダイアログを経ずに断られる操作（auto modeの分類器のブロック）を、承認のあとに通すため。ghの書き込みと本文を持つMCPの呼び出しは`external-post-guard.py`が記録を使うので、ここでは触らない（2つのhookで同じ記録を取り合わないように）
   - 記録が1件も無く、記録を書く呼び出しでもなければ、`claude agents --json`を呼ばずにすぐ終わる
 - 流れ: workerが止められる → 「要判断」でコマンドの全文と目的を窓口に報告 → 窓口がAskUserQuestionで聞く → 承認されたら`approvals.py add … --worker <worker名>`で記録を書き、workerに実行し直すよう返す → workerが同じコマンドを実行し、記録と一致する1回だけ通る
