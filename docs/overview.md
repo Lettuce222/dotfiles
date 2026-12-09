@@ -161,7 +161,7 @@ Claude CodeとCodexに読ませる指示・skill、Claude専用hook。配線と�
 | `configs/agent/hooks/textlint-mcp.sh` | MCPのtoolを呼ぶ前 | 送る本文の日本語をtextlintにかけ、指摘があれば止める |
 | `configs/agent/hooks/external-post-guard.py` | MCPのtoolと、ghの書き込みの前 | リンクになっていないチケットID・PR番号、曜日のない日付を止める。通れば、承認の記録があれば通し、無ければ送り先と本文を見せて確認を出す |
 | `configs/agent/hooks/approvals.py` | 窓口がユーザーの承認の直後に呼ぶ | 承認した操作を1回だけ通す記録を`~/hub/state/approvals/`に書く（30分で切れる）。workerに向けた記録は`--worker <worker名>`で書く（古い`--thread`も受け付ける） |
-| `configs/agent/hooks/approval-gate.py` | 確認ダイアログの直前、とtoolの実行前 | workerとbackgroundの窓口ではダイアログの代わりに断り、承認の流れに乗せる。承認の記録と一致すれば通す。窓口以外が承認の記録を書くのと、lazygtdの問いに答える（`lazygtd questions ID CHOICE`・`question-reply`・`question-reason`・`lazygtd_events.py record`）のと、承認・送信の確認の問いを出すのを止める。どのセッションからも`lazygtd-approval.py`の実行を止める |
+| `configs/agent/hooks/approval-gate.py` | 確認ダイアログの直前、toolの実行前と実行後 | workerとbackgroundの窓口ではダイアログの代わりに断り、承認の流れに乗せる。承認の記録と一致すれば通す。PreToolUseで記録を使った同じ呼び出しのダイアログも1度だけ通し、実行後にその印を消す。窓口以外が承認の記録を書くのと、lazygtdの問いに答える（`lazygtd questions ID CHOICE`・`question-reply`・`question-reason`・`lazygtd_events.py record`）のと、承認・送信の確認の問いを出すのを止める。どのセッションからも`lazygtd-approval.py`の実行を止める |
 | `configs/agent/hooks/lazygtd-approval.py` | lazygtdのTUIで承認・送信の確認の問いに「承認する」を選んだとき（`lazygtd --on-approval`） | 呼んだのが人の端末のlazygtdのTUIかをプロセスの親子で確かめ、問いの中身から承認の記録を1件書く |
 | `configs/agent/hooks/lazygtd_fast_lane.py` | `external-post-guard.py`と`approval-gate.py`が読む | Lettuce222/lazygtdの変更の流れ（`--repo Lettuce222/lazygtd`の`gh pr create`・`merge`、lazygtdのcheckoutからの`git push origin <ref>:main`、mainにある`scripts/install-local.sh`）を、承認の記録なしで通すかを決める |
 | `configs/agent/hooks/tmux-socket-guard.py` | Bashの実行前 | いつも使っているtmuxサーバーを止めるコマンドを止める |

@@ -8,6 +8,9 @@ worker as a denial that tells it to ask the orchestrator, and lets the call
 through once the user approved it there (approvals.py).
 
   approval-gate.py permission   (PermissionRequest: a dialog is about to show)
+    - a PreToolUse hook took a record for this very call (same session, tool
+      and input), yet another PreToolUse hook asked, so the dialog shows ->
+      allow, once (approvals.take_used)
     - a one-shot record for this session matches the call -> allow, consume it
     - the session is a worker -> deny, and tell the worker to report the call
       as 「要判断」 to the orchestrator and rerun it unchanged once approved
@@ -43,6 +46,10 @@ through once the user approved it there (approvals.py).
       to external-post-guard.py, and the UI and typing commands it stops
       (orca, osascript, tmux send-keys, ...) to agent-ui-guard.py; those
       hooks consume records for them themselves.
+
+  approval-gate.py post         (PostToolUse, PostToolUseFailure)
+    - the call ran: drop the marker its PreToolUse left, so a later call with
+      the same input cannot pass the dialog on it (approvals.forget_used)
 
 Sessions are told apart by `claude agents --json` (see approvals.py).
 """
@@ -271,6 +278,11 @@ def on_permission(data):
     if fast_lane(tool_name, tool_input, data, include_gh=True):
         emit("PermissionRequest", {"decision": {"behavior": "allow"}})
         return 0
+    # The dialog of a call whose record a PreToolUse hook already took: another
+    # PreToolUse hook asked anyway. Checked first so a second record is kept.
+    if approvals.take_used(tool_name, tool_input, data.get("session_id")):
+        emit("PermissionRequest", {"decision": {"behavior": "allow"}})
+        return 0
     record, why = approvals.take(tool_name, tool_input, data.get("session_id"))
     if record:
         emit("PermissionRequest", {"decision": {"behavior": "allow"}})
@@ -362,7 +374,7 @@ def on_pre(data):
 
     if not approvals.has_records() or left_to_guard(tool_name, tool_input):
         return 0
-    record, _ = approvals.take(tool_name, tool_input, session_id)
+    record, _ = approvals.take(tool_name, tool_input, session_id, pre_tool_use=True)
     if record:
         emit(
             "PreToolUse",
@@ -374,17 +386,25 @@ def on_pre(data):
     return 0
 
 
+def on_post(data):
+    approvals.forget_used(data.get("tool_name") or "", data.get("tool_input") or {}, data.get("session_id"))
+    return 0
+
+
+MODES = {"pre": on_pre, "permission": on_permission, "post": on_post}
+
+
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     mode = argv[0] if argv else ""
-    if mode not in ("pre", "permission"):
-        print("usage: approval-gate.py pre|permission", file=sys.stderr)
+    if mode not in MODES:
+        print("usage: approval-gate.py pre|permission|post", file=sys.stderr)
         return 0  # never block a tool call because of a wiring mistake
     try:
         data = json.load(sys.stdin)
     except ValueError:
         return 0
-    return on_pre(data) if mode == "pre" else on_permission(data)
+    return MODES[mode](data)
 
 
 if __name__ == "__main__":

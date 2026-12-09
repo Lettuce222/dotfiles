@@ -32,7 +32,10 @@ $AGENT_ORCHESTRATOR_HOME/state/approvals). A record is honored only when:
         a worker can run an operation the user approved in the orchestrator
         without a dialog nobody would answer.
 
-A matching record is deleted before the call runs, so it works once.
+A matching record is deleted before the call runs, so it works once. When a
+PreToolUse hook took it, the PermissionRequest of that same call (shown anyway
+when another PreToolUse hook answered "ask") is allowed through a short-lived
+marker for the session, tool and exact input; see take_used.
 
 Only the orchestrator writes records: `add` refuses unless the calling
 session (CLAUDE_CODE_SESSION_ID) is the orchestrator, and approval-gate.py
@@ -368,8 +371,11 @@ def allowed_for(rec, entry):
     return is_orchestrator(entry)
 
 
-def take(tool_name, tool_input, session_id, directory=None, now=None):
+def take(tool_name, tool_input, session_id, directory=None, now=None, pre_tool_use=False):
     """Consume the record that approves this call for this session.
+
+    pre_tool_use: the caller is a PreToolUse hook, so remember the use for the
+    PermissionRequest of the same call (take_used).
 
     Returns (record, None) when approved, else (None, reason or None).
     """
@@ -392,8 +398,91 @@ def take(tool_name, tool_input, session_id, directory=None, now=None):
             path.unlink()
         except FileNotFoundError:
             continue  # someone else took it first
+        if pre_tool_use:
+            remember_used(rec, tool_name, tool_input, session_id, directory, now)
         return rec, None
     return None, near_miss
+
+
+# --- records used in PreToolUse --------------------------------------------
+#
+# A PreToolUse "allow" does not always skip the dialog: when another PreToolUse
+# hook (a plugin's, for example) answers "ask" for the same call, Claude Code
+# still shows a PermissionRequest. The record is gone by then, so take() is
+# remembered for that one call: a marker keyed by session, tool and the exact
+# input, which the PermissionRequest of the same call consumes (take_used).
+# PostToolUse and PostToolUseFailure drop it (forget_used), so a later call
+# with the same input cannot use it; USED_TTL bounds a call that never ran.
+
+USED_TTL = 60
+
+
+def used_dir(directory=None):
+    return (directory or approvals_dir()) / "used"
+
+
+def call_key(tool_name, tool_input, session_id):
+    raw = json.dumps([session_id, tool_name, tool_input], sort_keys=True, ensure_ascii=False)
+    return hashlib.sha256(raw.encode()).hexdigest()
+
+
+def remember_used(rec, tool_name, tool_input, session_id, directory=None, now=None):
+    if not session_id:
+        return
+    now = time.time() if now is None else now
+    d = used_dir(directory)
+    try:
+        d.mkdir(parents=True, exist_ok=True)
+        path = d / f"{call_key(tool_name, tool_input, session_id)}.json"
+        tmp = path.with_suffix(f".{uuid.uuid4().hex[:8]}.tmp")
+        tmp.write_text(
+            json.dumps({"id": rec.get("id"), "note": rec.get("note") or "", "expires_at": now + USED_TTL}, ensure_ascii=False)
+        )
+        tmp.replace(path)
+    except OSError:
+        pass  # without the marker a later dialog is denied, as before
+
+
+def take_used(tool_name, tool_input, session_id, directory=None, now=None):
+    """Consume the marker take() left for this very call. Returns the marker or None."""
+    if not session_id:
+        return None
+    now = time.time() if now is None else now
+    path = used_dir(directory) / f"{call_key(tool_name, tool_input, session_id)}.json"
+    try:
+        marker = json.loads(path.read_text())
+        path.unlink()
+    except (OSError, ValueError):
+        return None
+    try:
+        if float(marker.get("expires_at", 0)) <= now:
+            return None
+    except (TypeError, ValueError, AttributeError):
+        return None
+    return marker
+
+
+def forget_used(tool_name, tool_input, session_id, directory=None, now=None):
+    """Drop the marker of a call that ran, and any expired markers."""
+    d = used_dir(directory)
+    if not d.is_dir():
+        return
+    if session_id:
+        try:
+            (d / f"{call_key(tool_name, tool_input, session_id)}.json").unlink()
+        except OSError:
+            pass
+    now = time.time() if now is None else now
+    for path in d.glob("*.json"):
+        try:
+            expired = float(json.loads(path.read_text()).get("expires_at", 0)) <= now
+        except (OSError, ValueError, TypeError, AttributeError):
+            expired = True
+        if expired:
+            try:
+                path.unlink()
+            except OSError:
+                pass
 
 
 def for_question(question, directory=None):

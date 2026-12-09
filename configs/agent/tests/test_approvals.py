@@ -460,6 +460,89 @@ class ApprovalTest(unittest.TestCase):
         self.assertEqual(self.permission(self.gate("permission", params, tool_name=tool)), "allow")
         self.assertEqual(self.records(), [])
 
+    # --- PreToolUse で使った記録と、同じ呼び出しの PermissionRequest ---
+    # ほかの PreToolUse hook（プラグインのものなど）が ask を返すと、こちらが allow でも
+    # ダイアログ（PermissionRequest）が出る。記録はもう無いので、使った印で 1 度だけ通す。
+
+    UPLOAD = "mcp__example__begin_upload"
+
+    def upload_input(self):
+        return {"name": "report", "group_id": 7, "files": [{"path": "index.html", "bytes": 10}],
+                "description": self.draft.read_text().strip()}
+
+    def approve_upload(self):
+        params = {k: v for k, v in self.upload_input().items() if k != "description"}
+        self.approve(
+            "mcp", "--tool", self.UPLOAD, "--params", json.dumps(params),
+            "--body-file", str(self.draft), "--body-key", "description", "--worker", WORKER_NAME,
+        )
+
+    def used(self):
+        d = self.dir / "used"
+        return sorted(d.glob("*.json")) if d.is_dir() else []
+
+    def test_mcp_record_taken_in_pre_tool_use_also_passes_the_dialog_once(self):
+        self.approve_upload()
+        tin = self.upload_input()
+        # 1 回目: PreToolUse で guard が記録を使い、続く PermissionRequest も通る
+        self.assertEqual(self.gate("pre", tin, tool_name=self.UPLOAD).stdout, "")
+        self.assertEqual(self.decision(self.hook(tin, tool_name=self.UPLOAD, session=WORKER)), "allow")
+        self.assertEqual(self.records(), [])
+        self.assertEqual(self.permission(self.gate("permission", tin, tool_name=self.UPLOAD)), "allow")
+        self.assertEqual(self.used(), [])
+        # 2 回目: 記録も印も無いので、guard は ask、ダイアログは断る
+        self.assertEqual(self.decision(self.hook(tin, tool_name=self.UPLOAD, session=WORKER)), "ask")
+        self.assertEqual(self.permission(self.gate("permission", tin, tool_name=self.UPLOAD)), "deny")
+
+    def test_bash_record_taken_in_pre_tool_use_also_passes_the_dialog_once(self):
+        cmd = "git push --force origin HEAD"
+        self.approve("bash", "--command", cmd, "--worker", WORKER_NAME)
+        self.assertEqual(self.decision(self.gate("pre", {"command": cmd})), "allow")
+        self.assertEqual(self.permission(self.gate("permission", {"command": cmd})), "allow")
+        self.assertEqual(self.gate("pre", {"command": cmd}).stdout, "")
+        self.assertEqual(self.permission(self.gate("permission", {"command": cmd})), "deny")
+
+    def test_used_record_is_only_for_the_same_session_and_input(self):
+        self.approve_upload()
+        tin = self.upload_input()
+        self.assertEqual(self.decision(self.hook(tin, tool_name=self.UPLOAD, session=WORKER)), "allow")
+        changed = {**tin, "group_id": 8}
+        self.assertEqual(self.permission(self.gate("permission", changed, tool_name=self.UPLOAD)), "deny")
+        other = self.gate("permission", tin, tool_name=self.UPLOAD, session=OTHER_WORKER)
+        self.assertEqual(self.permission(other), "deny")
+        self.assertEqual(self.permission(self.gate("permission", tin, tool_name="mcp__example__other")), "deny")
+        self.assertEqual(len(self.used()), 1)
+        self.assertEqual(self.permission(self.gate("permission", tin, tool_name=self.UPLOAD)), "allow")
+
+    def test_a_call_that_ran_drops_its_used_record(self):
+        # ダイアログ無しで実行された呼び出しの印は、PostToolUse で消える。
+        # 同じ入力の次の呼び出しが、その印でダイアログを通ることはない
+        self.approve_upload()
+        tin = self.upload_input()
+        self.assertEqual(self.decision(self.hook(tin, tool_name=self.UPLOAD, session=WORKER)), "allow")
+        self.assertEqual(len(self.used()), 1)
+        r = self.gate("post", tin, tool_name=self.UPLOAD)
+        self.assertEqual((r.returncode, r.stdout), (0, ""))
+        self.assertEqual(self.used(), [])
+        self.assertEqual(self.permission(self.gate("permission", tin, tool_name=self.UPLOAD)), "deny")
+
+    def test_expired_used_record_is_denied(self):
+        self.approve_upload()
+        tin = self.upload_input()
+        self.assertEqual(self.decision(self.hook(tin, tool_name=self.UPLOAD, session=WORKER)), "allow")
+        [marker] = self.used()
+        data = json.loads(marker.read_text())
+        data["expires_at"] = time.time() - 1
+        marker.write_text(json.dumps(data))
+        self.assertEqual(self.permission(self.gate("permission", tin, tool_name=self.UPLOAD)), "deny")
+        self.assertEqual(self.used(), [])
+
+    def test_used_record_does_not_count_as_a_live_record(self):
+        self.approve_upload()
+        self.assertEqual(self.decision(self.hook(self.upload_input(), tool_name=self.UPLOAD, session=WORKER)), "allow")
+        r = subprocess.run([sys.executable, str(APPROVALS), "list"], env=self.env, capture_output=True, text=True)
+        self.assertEqual((r.returncode, r.stdout), (0, ""))
+
     # --- lazygtd の承認 ---
 
     def test_background_orchestrator_dialog_turns_into_a_denial_with_the_lazygtd_way(self):

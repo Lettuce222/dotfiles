@@ -507,7 +507,7 @@ def take_approval(data):
         import approvals
     except ImportError:
         return None, None
-    return approvals.take(data.get("tool_name"), data.get("tool_input") or {}, data.get("session_id"))
+    return approvals.take(data.get("tool_name"), data.get("tool_input") or {}, data.get("session_id"), pre_tool_use=True)
 
 
 def main(argv=None):

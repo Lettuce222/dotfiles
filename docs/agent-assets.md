@@ -87,6 +87,7 @@ hook scriptの配置（`configs/agent/hooks/`）と発火設定（`configs/claud
 - `--worker`の名前は、`claude agents --json --all`にあるworkerの名前でなければ断る。MCPの記録は、本文の無い呼び出し（リアクション、状態の変更）なら`--body-file`を付けずに書け、そのときは本文を持たない呼び出しにだけ一致する
 - 名前を変える前の書き方も、移行のあいだは受け付ける。`add`は`--thread`を`--worker`と同じに扱い、記録の`thread`のkeyは`worker`と同じに読む（新しい記録は`worker`で書く）
 - 文面の決まり（リンク、曜日）は記録があっても確かめ、違反すればexit 2で止める。このとき記録は消さない
+- 記録を使った呼び出しで、ほかのhookの`ask`によりダイアログが出ても、同じ呼び出しなら1度だけ通す（下の「PreToolUseで使った記録」）
 - 不安定さを許す作り: MCPでは`textlint-mcp.sh`と並んで動くので、textlintが止めたときも記録は消えている。そのときは窓口が記録を書き直す。コマンドの書き方が記録と1文字でも違うとダイアログに戻る
 
 ### workerの確認ダイアログを窓口に回す
@@ -94,6 +95,7 @@ hook scriptの配置（`configs/agent/hooks/`）と発火設定（`configs/claud
 worker（`claude --bg`で起動したbackgroundのセッション）の画面は誰も見ていないので、確認ダイアログが出るとworkerが止まったままになる。`approval-gate.py`は、workerではダイアログの代わりに実行を断り、承認を窓口で聞く流れに乗せる。
 
 - `approval-gate.py permission`: Claude Codeの`PermissionRequest`（全tool）で動く。このeventはダイアログを出す直前にだけ発火するので、hookの`ask`、`permissions.ask`、auto modeがブロックを重ねて確認に戻ったときなど、ダイアログの出どころによらず同じに扱える
+  - 同じ呼び出しのPreToolUseで記録が使われていれば、`allow`を返す（下の「PreToolUseで使った記録」）
   - そのセッション向けの承認の記録と一致すれば`allow`を返し、記録を消す
   - worker（`claude agents --json`で`kind`が`background`、名前が窓口でないもの）なら`deny`を返す。`message`に、止めた操作と、「要判断」で窓口に報告して止まり、承認が届いたら同じコマンドを変えずに実行し直すことを書く
   - backgroundで動く窓口（名前が`orchestrator`で`kind`が`background`）でも`deny`を返す。誰もダイアログに答えないため。`message`に、lazygtdに承認の問いを出し、記録を確かめてからやり直すことを書く
@@ -106,6 +108,8 @@ worker（`claude --bg`で起動したbackgroundのセッション）の画面は
   - 窓口でも、kind `approval`・`send`の問いのコマンドが`draft_path`でない本文のファイル（`--body-file`など）を読むなら、登録をdenyする。`lazygtd-approval.py`は、そういう問いを承認のときに断るため
   - そのセッション向けの記録と一致すれば`allow`を返して記録を消す。ダイアログを経ずに断られる操作（auto modeの分類器のブロック）を、承認のあとに通すため。ghの書き込みと本文を持つMCPの呼び出しは`external-post-guard.py`が記録を使うので、ここでは触らない（2つのhookで同じ記録を取り合わないように）
   - 記録が1件も無く、記録を書く呼び出しでもなければ、`claude agents --json`を呼ばずにすぐ終わる
+- `approval-gate.py post`: `PostToolUse`と`PostToolUseFailure`（`pre`と同じtool）で動く。実行された呼び出しの「使った印」を消す
+- PreToolUseで使った記録: PreToolUseのhookが`allow`を返しても、同じ呼び出しでほかのPreToolUseのhook（プラグインのものなど）が`ask`を返すと、`ask`が勝って`PermissionRequest`が出る。記録はPreToolUseで消えているので、そのままでは`approval-gate.py permission`が断る。そこで、PreToolUseのhook（`external-post-guard.py`、`agent-ui-guard.py`、`approval-gate.py pre`）が記録を使ったときは、セッション・tool名・入力全体のsha256をkeyにした印を`<記録の置き場所>/used/`に60秒だけ残す。同じ呼び出しの`PermissionRequest`はその印を消して`allow`を返す。実行された呼び出しの印は`post`が消すので、同じ入力の次の呼び出しは印を使えない。`PermissionRequest`で使った記録は印を残さない。印は記録ではないので、`approvals.py list`には出ない
 - 流れ: workerが止められる → 「要判断」でコマンドの全文と目的を窓口に報告 → 窓口がAskUserQuestionで聞く → 承認されたら`approvals.py add … --worker <worker名>`で記録を書き、workerに実行し直すよう返す → workerが同じコマンドを実行し、記録と一致する1回だけ通る
 - 承認していない操作は今までどおり通らない。記録が無いか一致しなければ、workerではdeny、窓口ではダイアログになる
 - docsで決まっていないこと: PreToolUseの`allow`がauto modeの分類器を飛ばすかは書かれていない。飛ばさなければ、承認のあとでも分類器にブロックされ、workerは「ブロック」を報告する。auto modeのブロックは`PermissionRequest`を通らない（Claudeに理由が返るだけ）ので、workerのスキルで「要判断」に回させている
