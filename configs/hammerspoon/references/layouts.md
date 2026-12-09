@@ -37,7 +37,7 @@ configs/hammerspoon/
 
 ```yaml
 settings:
-  gap: 0                    # ウィンドウ間のギャップ (px)
+  gap: 0                    # ウィンドウ間のギャップ (px)。今のコードは読まない
   launch_wait: 1.5          # アプリ起動後の待機時間 (秒)
   animation_duration: 0     # アニメーション時間 (秒、0で無効)
 
