@@ -839,7 +839,7 @@ fish -c '
         end
 
         # Cask apps
-        set -l cask_apps "slack:Slack" "ghostty:Ghostty" "raycast:Raycast" "figma:Figma" "karabiner-elements:Karabiner-Elements" "meetingbar:MeetingBar" "obsidian:Obsidian" "1password:1Password" "hammerspoon:Hammerspoon"
+        set -l cask_apps "slack:Slack" "ghostty:Ghostty" "wezterm:WezTerm" "raycast:Raycast" "figma:Figma" "karabiner-elements:Karabiner-Elements" "meetingbar:MeetingBar" "obsidian:Obsidian" "1password:1Password" "hammerspoon:Hammerspoon"
 
         for entry in $cask_apps
             set -l parts (string split ":" $entry)
