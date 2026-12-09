@@ -163,12 +163,13 @@ lazygtdにも、外のhookが期限付きの許可の問いを書いて答えを
 `agent-ui-guard.py`はClaude Codeの`PreToolUse`（`Bash`）で、人が押すボタン（窓口の問いと確認ダイアログ、lazygtdのTUIの問い）や、ほかのセッションへの入力に届くコマンドを、どのセッションでも確認に回す。エージェントが自分の操作を承認できないようにするため。
 
 - OrcaのCLIは、読むだけのサブコマンド（`status`、`worktree ps/list/show/current`、`terminal list/read/show`、`agent list/show/read`、`plugin list/logs/validate/inspect/test/check/types/release-entry/shot`、`repo list/show`、`project list`、`agent-context`、`--help`）だけを通す。`orca computer`、`orca terminal send`、`orca plugin dev request`・`dev load`・`install`・`update`・`enable`・`catalog add`などは止める。`orca plugin shot`も`--act`・`--scenario`を付けたものはパネルを押すので止める。CLIはパスで呼ばれても、`sh -c`・`eval`・`$(...)`の中でも見る
-- `osascript`は、System Eventsや`click`・`keystroke`・`key code`を含むスクリプトを止める。`-e`の文と、渡されたファイルの中身を読む。読めないファイルや標準入力から読むものも止める。`cliclick`はいつも止める
-- tmuxは、ペインに打ち込むコマンド（`send-keys`、`send-prefix`、`paste-buffer`）、ファイルや標準入力からコマンドを読むもの（`source-file`、`tmux -C`）を止める。`\;`で続けたものや`if-shell`の中も見る。`-L`・`-S`で別のサーバーを選んだものは通す
-- WezTermは、読むだけのもの（`cli list/list-clients/get-text/get-pane-direction`、`show-keys`、`ls-fonts`、`--help`）だけを通す。`cli send-text`・`spawn`・`split-pane`、`start`、`wezterm-gui`、`wezterm-mux-server`、`open`での起動、`nc`と`socat`でのsocketへの接続は止める
+- `osascript`は、System Eventsや`click`・`keystroke`・`key code`を含むスクリプト、端末のアプリ（Ghostty、Terminal、iTerm2、WezTermなど）を操作するスクリプト（`do script`、`input text`、`send key`など）、`.command`のファイルを開くスクリプトを止める。通知や、アプリのIDと版の問い合わせは通す。`-e`の文と、渡されたファイルの中身を読む。読めないファイルや標準入力から読むものも止める。`cliclick`はいつも止める
+- tmuxは、ペインに打ち込むコマンド（`send-keys`、`send-prefix`、`paste-buffer`）、ファイルや標準入力からコマンドを読むもの（`source-file`、`tmux -C`）を止める。サーバーにプログラムを起動させるものも止める（コマンドを付けた`new-window`・`split-window`・`new-session`・`display-popup`・`respawn-pane`・`pipe-pane`、`run-shell`、`if-shell`、`bind-key`、`set-hook`、`#(...)`など）。コマンドを付けずに窓を開くものと、読むだけのものは通す。`\;`で続けたものも見る。`-L`・`-S`で別のサーバーを選んだものは通す（`default`を指すものは止める）。TUIを試すときは`tmux -L <名前> new-session -d '<コマンド>'`を使う
+- 端末の起動は、`open`で端末のアプリ、`.command`・`.tool`・`.terminal`のファイル、実行できるスクリプトを開くもの、アプリの中のバイナリ、読むだけでない`ghostty`を止める。`open -R`と、`open -a <エディター>`でファイルを開くものは通す。端末やtmuxのサーバーが起動したプログラムはClaude Codeの子にならず、`lazygtd-approval.py`が人の端末と見分けられないため
+- WezTermは、読むだけのもの（`cli list/list-clients/get-text/get-pane-direction`、`show-keys`、`ls-fonts`、`--help`）だけを通す。`cli send-text`・`spawn`・`split-pane`、`start`、`wezterm-gui`、`wezterm-mux-server`、`nc`と`socat`でのsocketへの接続は止める
 - `wezterm.lua`の書き換えは止めない。中のLuaは画面に文字を打てるので、自動の読み直しを切ってある。それでも、開き直したとき、Cmd+Rを押したとき、macOSの外観（ライト・ダーク）が変わったときに読まれる
 - 止めたものは、そのセッション向けの承認の記録（`approvals.py`）と一致すれば1回だけ通す。無ければ`ask`を返し、対話のセッションでは人がダイアログで決め、workerでは`approval-gate.py`が「要判断」に回す。`approval-gate.py pre`はこれらの呼び出しの記録を使わない（2つのhookで同じ記録を取り合わないように）
-- 見るのはコマンドラインだけで、実行するスクリプトの中や、nodeから動かしたOrcaのCLIは見えない。同じユーザーで動くので、間違いと素直な試みを止めるもので、サンドボックスではない
+- 見るのはコマンドラインだけで、実行するスクリプトの中（端末やtmuxの操作、socketへの直接の接続を含む）や、nodeから動かしたOrcaのCLIは見えない。同じユーザーで動くので、間違いと素直な試みを止めるもので、サンドボックスではない
 
 `settings.json`からは`python3`で呼ぶ。テストは`python3 -m unittest configs/agent/tests/test_agent_ui_guard.py`。
 

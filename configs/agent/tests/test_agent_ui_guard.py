@@ -265,6 +265,158 @@ class AgentUiGuardTest(unittest.TestCase):
         ):
             self.assertPasses(command)
 
+    # --- ほかの端末 ---
+
+    def test_osascript_on_a_terminal_is_stopped(self):
+        for script in (
+            'tell application "Ghostty" to input text "y" to terminal 1',
+            'tell application "Ghostty" to send key "enter" to terminal 1',
+            'tell app "Terminal" to do script "lazygtd"',
+            'tell application id "com.apple.Terminal" to activate',
+            'tell application "/Applications/Ghostty.app" to activate',
+            'tell application "iTerm2" to create window with default profile',
+            'tell application "Finder" to open POSIX file "/tmp/x.command"',
+            'Application("Terminal").doScript("lazygtd")',
+        ):
+            self.assertStopped(f"osascript -e '{script}'")
+
+    def test_osascript_about_a_terminal_passes(self):
+        for script in (
+            'display notification "Ghostty と Terminal の設定を直した" with title "Claude"',
+            'id of application "Ghostty"',
+            'get version of app "Terminal"',
+            'tell application "Finder" to get name of front window',
+            'tell application "Safari" to get URL of front document',
+            'set volume 3',
+        ):
+            self.assertPasses(f"osascript -e '{script}'")
+
+    def test_starting_a_terminal_is_stopped(self):
+        script = self.root / "run-me"
+        script.write_text("#!/bin/sh\n")
+        script.chmod(0o755)
+        for command in (
+            "open -a Ghostty",
+            "open -na Ghostty --args -e /tmp/x.sh",
+            "open -n -a Ghostty.app",
+            "open -aTerminal /tmp/x.sh",
+            "open -a terminal .",
+            "open . -a Terminal",
+            "open -b com.apple.Terminal",
+            "open -nbcom.mitchellh.ghostty",
+            "open /System/Applications/Utilities/Terminal.app",
+            "open -a iTerm",
+            "open /tmp/x.command",
+            "open -g './my x.command'",
+            "open file:///tmp/my%20x.command",
+            "open -u file:///tmp/x.command",
+            "open --env A=1 /tmp/x.tool",
+            "open -- /tmp/x.command",
+            "open ssh://localhost",
+            f"open {script}",
+            "/usr/bin/open -a Ghostty",
+            "sh -c 'open -a Terminal x'",
+            "open -a Ghostty 'it''s",
+            "ghostty",
+            "ghostty -e lazygtd",
+            "ghostty +new-window",
+            "/Applications/Ghostty.app/Contents/MacOS/ghostty -e lazygtd",
+            "/System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal &",
+        ):
+            self.assertStopped(command)
+
+    def test_ordinary_open_passes(self):
+        page = self.root / "page.html"
+        page.write_text("<p>")
+        page.chmod(0o755)
+        notes = self.root / "notes"
+        notes.write_text("x")
+        for command in (
+            "open .",
+            "open /tmp",
+            "open terminal",
+            "open ~/ghostty",
+            f"open {page}",
+            f"open {notes}",
+            "open report.pdf",
+            "open https://example.com/x.command",
+            "open 'https://ghostty.org/docs?a=Terminal.app'",
+            "open -a Safari https://example.com",
+            "open -a 'Google Chrome' page.html --args --incognito",
+            "open -a TextEdit x.command",
+            "open -e x.command",
+            "open -R x.command",
+            "open -a Safari --args Terminal.app",
+            "ghostty +show-config --default --docs",
+            "ghostty +list-keybinds",
+            "ghostty --version",
+            "/Applications/Ghostty.app/Contents/MacOS/ghostty +validate-config",
+            "cat ~/.config/ghostty/config",
+            "ls /Applications/Ghostty.app/Contents/MacOS/",
+            "gh pr list --state open --search 'Terminal'",
+            "git commit -m 'feat: open -a Ghostty'",
+        ):
+            self.assertPasses(command)
+
+    def test_tmux_running_a_program_is_stopped(self):
+        for command in (
+            "tmux new-window /tmp/x.sh",
+            "tmux neww -d -n w -c /tmp 'lazygtd'",
+            "tmux new-w x",
+            "tmux split-window -h -l 30% -- fish -c x",
+            "tmux splitw x",
+            "tmux split x",
+            "tmux new-session -d -s s /tmp/x.sh",
+            "tmux new -ds s x",
+            "tmux display-popup -E -w 90% lazygtd",
+            "tmux popup -E x",
+            "tmux respawn-pane -k -t %3 x",
+            "tmux pipe-pane -I -t %3 'echo y'",
+            "tmux run-shell /tmp/x.sh",
+            "tmux run -b x",
+            "tmux if-shell true 'neww x'",
+            "tmux bind-key x new-window y",
+            "tmux set-hook -g after-new-window 'run x'",
+            "tmux set -g after-new-window 'run x'",
+            "tmux set-option -g default-command /tmp/x.sh",
+            "tmux display -p '#(/tmp/x.sh)'",
+            "tmux list-panes \\; new-window x",
+            "tmux 'list-panes;' run x",
+            "tmux -L default new-window x",
+            "tmux -S /private/tmp/tmux-501/default send-keys y",
+            "tmux -S \"${TMUX%%,*}\" send-keys y",
+            "tmux new-window 'it''s",
+        ):
+            self.assertStopped(command)
+
+    def test_tmux_without_a_program_passes(self):
+        for command in (
+            "tmux new-window -n pr -c /tmp",
+            "tmux split-window -v -c /tmp",
+            "tmux new-session -d -s work -c /tmp",
+            "tmux new-session -A -s work",
+            "tmux display-message -p '#{session_name}:#{window_index}'",
+            "tmux list-windows -F '#{window_name}'",
+            "tmux list-panes -a -F '#{pane_pid} #{pane_current_command}'",
+            "tmux show-options -g default-command",
+            "tmux show-hooks -g",
+            "tmux list-keys",
+            "tmux set -g mouse on",
+            "tmux set -g default-size 80x24",
+            "tmux setw -t w automatic-rename off",
+            "tmux set-option -p @state 'if done'",
+            "tmux rename-window 'new-window x'",
+            "tmux load-buffer -w /tmp/x",
+            "tmux has-session -t work",
+            "tmux kill-window -t work:1",
+            "tmux -L test new-session -d -s s 'sleep 9' \\; split-window 'sleep 9'",
+            "tmux -Ltest run-shell x",
+            "tmux -S /tmp/x/sock new-window x",
+            "grep -n 'tmux new-window x' configs/tmux/tmux.conf",
+            "man tmux | grep -A5 new-window",
+        ):
+            self.assertPasses(command)
+
     def test_unrelated_commands_pass(self):
         self.assertPasses("git status")
         self.assertPasses("ls ~/.config/orca/plugins")
