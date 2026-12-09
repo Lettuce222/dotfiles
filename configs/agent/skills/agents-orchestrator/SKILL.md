@@ -141,6 +141,11 @@ worker の作業が終わり、ユーザーが確かめる番になったら、�
    - 送る本文の文面のチェック（`python3 ~/.claude/hooks/external-post-guard.py --check <下書き>`）を、登録の前に通しておく。送るときに止められると、直した下書きでもう一度聞くことになる。
    - `item_id` は話題の項目の ID（無ければ省く）。`body` は空にできない。選択肢は lazygtd が「承認する」（send は「送る（承認）」）と「見送る」に決めるので書かない。
    - S・A1・A2 の情報を含む操作は lazygtd に出さず、下の「窓口のターミナルで聞くとき」で聞く。
+   - ユーザーが、同じ種類の MCP の呼び出しを多数まとめて承認したいと言ったとき（多くの ch に入ってお知らせを送る、など）は、操作ごとではなく計画で 1 つの問いにする。
+     1. 計画のファイル（`{"calls": [{"tool": "<MCP のツール名>", "params": {<本文以外の引数>}, "body_key": "<本文の key>", "body": "<本文>"}, …]}`）を書く。本文の無い呼び出しは `body_key`・`body` を省く。200 件まで。
+     2. `python3 ~/.claude/hooks/approvals.py plan <計画>` で確かめる。形と、各本文の文面のチェックを通ると、`sha256` と一覧を出す。
+     3. 問いは kind `send` にし、`draft_path` に計画の絶対パス、`draft_sha256` に出た値、`destination` に件数と送り先のまとめ（「Slack 38 ch（一覧は本文）」など）、`action` に `{"type": "plan", "worker": <null か worker 名>}` を書き、`command` は書かない。`body` には目的と、出た一覧をそのまま載せる。
+     4. 承認されると、計画の呼び出しごとに 1 回だけ使える記録が書かれる。記録は 30 分に 1 件 1 分を足した長さ（3 時間まで）で切れる。計画の順に、各呼び出しを計画の `params` に本文の key で `body` を入れて呼ぶ。計画に無い呼び出し、本文の違う呼び出し、2 回目は通らない。
 2. ターミナルには「lazygtd に承認の問いを出した（#<問いの ID>）」とだけ書き、ターンを終える。本文の中身は書かない（TUI で全文が読める）。ユーザーは、次の行動（欄 2）の問いの行で Details を最後まで表示してから `y` で承認し、`n` を 2 回で見送る（send は `o` で直しを頼む）。`Enter` か `!` で今までの問いの画面も開ける。
 3. ユーザーが TUI で答えると、「lazygtd の知らせ: 承認の問いに答えがありました: #<問いの ID>。…」が届く。`python3 ~/.claude/skills/agents-orchestrator/scripts/lazygtd_events.py answer <問いの ID>` を実行し、その出力だけを使う。
    - `approved` が true: 記録（`record`）のとおりにすぐ実行する。Bash は `record.command` を 1 文字も変えずに、MCP は `record.tool` と `record.params` に、本文の key へ下書きの中身をそのまま入れて呼ぶ。記録は 30 分で切れる。

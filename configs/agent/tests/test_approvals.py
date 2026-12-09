@@ -7,6 +7,7 @@ hook と approvals.py をサブプロセスで呼ぶ。`claude agents --json` �
 偽の claude が返す。approvals.py add は CLAUDE_CODE_SESSION_ID で呼んだセッションを見る。
 """
 
+import hashlib
 import json
 import os
 import subprocess
@@ -626,6 +627,109 @@ class ApprovalTest(unittest.TestCase):
         self.assertIsNone(imported("mcp", action={"type": "mcp", "tool": "mcp__x__y", "params": {}}))
         r = self.gate("pre", {"command": f"lazygtd question-import {root / 'no-draft.json'}"}, session=ORCH)
         self.assertIn("draft_path", json.loads(r.stdout)["hookSpecificOutput"]["permissionDecisionReason"])
+
+    # --- 計画: 多くの呼び出しを 1 つの承認で ---
+
+    JOIN = "mcp__slack__join_channel"
+
+    def write_plan(self, n=3):
+        calls = []
+        for i in range(1, n + 1):
+            calls.append({"tool": self.JOIN, "params": {"channel_id": f"C{i}"}})
+            calls.append({"tool": SLACK, "params": {"channel_id": f"C{i}"}, "body_key": "text", "body": f"C{i} へのお知らせです。"})
+        plan = Path(self.tmp.name) / "plan.json"
+        plan.write_text(json.dumps({"calls": calls}, ensure_ascii=False, indent=1))
+        return plan
+
+    def test_plan_lets_each_planned_call_through_once(self):
+        plan = self.write_plan(3)
+        self.approve("plan", "--file", str(plan), "--worker", WORKER_NAME, "--note", "お知らせ")
+        self.assertEqual(len(self.records()), 6)
+        for i in (1, 2, 3):
+            join = {"channel_id": f"C{i}"}
+            send = {"channel_id": f"C{i}", "text": f"C{i} へのお知らせです。"}
+            self.assertEqual(self.decision(self.gate("pre", join, tool_name=self.JOIN)), "allow")
+            self.assertEqual(self.gate("pre", send, tool_name=SLACK).stdout, "")  # 本文は guard に任せる
+            self.assertEqual(self.decision(self.hook(send, tool_name=SLACK, session=WORKER)), "allow")
+            # 実行された（PostToolUse）。2 回目は通らない
+            self.gate("post", join, tool_name=self.JOIN)
+            self.gate("post", send, tool_name=SLACK)
+            self.assertEqual(self.gate("pre", join, tool_name=self.JOIN).stdout, "")
+            self.assertEqual(self.permission(self.gate("permission", join, tool_name=self.JOIN)), "deny")
+            self.assertEqual(self.decision(self.hook(send, tool_name=SLACK, session=WORKER)), "ask")
+        self.assertEqual(self.records(), [])
+
+    def test_plan_does_not_cover_other_calls_bodies_or_sessions(self):
+        plan = self.write_plan(2)
+        self.approve("plan", "--file", str(plan), "--worker", WORKER_NAME)
+        # 計画に無い送り先、本文違い、計画に無いツール
+        outside = {"channel_id": "C9", "text": "C1 へのお知らせです。"}
+        self.assertEqual(self.decision(self.hook(outside, tool_name=SLACK, session=WORKER)), "ask")
+        changed = {"channel_id": "C1", "text": "C1 へのお知らせです。追記"}
+        self.assertEqual(self.decision(self.hook(changed, tool_name=SLACK, session=WORKER)), "ask")
+        self.assertEqual(self.permission(self.gate("permission", {"channel_id": "C9"}, tool_name=self.JOIN)), "deny")
+        self.assertEqual(
+            self.permission(self.gate("permission", {"channel_id": "C1"}, tool_name="mcp__slack__leave_channel")), "deny"
+        )
+        # 記録に書いた worker でなければ使えない
+        self.assertEqual(self.permission(self.gate("permission", {"channel_id": "C1"}, tool_name=self.JOIN, session=OTHER_WORKER)), "deny")
+        self.assertEqual(len(self.records()), 4)
+
+    def test_plan_lifetime_grows_with_the_calls_up_to_a_limit(self):
+        hooks = str(APPROVALS.parent)
+        sys.path.insert(0, hooks)
+        try:
+            import approvals
+        finally:
+            sys.path.remove(hooks)
+        self.assertEqual(approvals.plan_ttl(1), 31 * 60)
+        self.assertEqual(approvals.plan_ttl(75), 105 * 60)
+        self.assertEqual(approvals.plan_ttl(150), 3 * 60 * 60)
+        self.assertEqual(approvals.plan_ttl(200), 3 * 60 * 60)
+        r = self.add("plan", "--file", str(self.write_plan(1)))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(len(r.stdout.split()), 2)  # 呼び出しごとに 1 行
+        rec = json.loads(Path(r.stdout.split()[0]).read_text())
+        self.assertEqual(rec["expires_at"] - rec["created_at"], approvals.plan_ttl(2))
+
+    def test_plan_check_prints_the_list_and_catches_prose_problems(self):
+        plan = self.write_plan(2)
+        r = subprocess.run([sys.executable, str(APPROVALS), "plan", str(plan)], env=self.env, capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("sha256: " + hashlib.sha256(plan.read_bytes()).hexdigest(), r.stdout)
+        self.assertIn("呼び出し: 4 件", r.stdout)
+        self.assertIn(f"4. {SLACK}", r.stdout)
+        data = json.loads(plan.read_text())
+        data["calls"][1]["body"] = "12/9 に送ります"
+        plan.write_text(json.dumps(data, ensure_ascii=False))
+        r = subprocess.run([sys.executable, str(APPROVALS), "plan", str(plan)], env=self.env, capture_output=True, text=True)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("2 件目", r.stderr)
+
+    def test_worker_cannot_write_plan_records(self):
+        plan = self.write_plan(1)
+        self.assertEqual(self.add("plan", "--file", str(plan), writer=WORKER).returncode, 3)
+        r = self.gate("pre", {"command": f"python3 ~/.claude/hooks/approvals.py add plan --file {plan}"})
+        self.assertEqual(self.decision(r), "deny")
+
+    def test_import_of_a_broken_plan_question_is_denied(self):
+        root = Path(self.tmp.name)
+        good = self.write_plan(1)
+        bad = root / "bad-plan.json"
+        bad.write_text(json.dumps({"calls": [{"tool": SLACK, "params": {"text": "本文"}}]}))
+
+        def imported(name, draft):
+            path = root / f"{name}.json"
+            q = {"kind": "send", "title": "x", "body": "x", "destination": "2 件", "action": {"type": "plan", "worker": None}}
+            if draft:
+                q.update(draft_path=str(draft), draft_sha256="0")
+            path.write_text(json.dumps(q))
+            r = self.gate("pre", {"command": f"lazygtd question-import {path}"}, session=ORCH)
+            return self.decision(r) if r.stdout.strip() else None
+
+        self.assertIsNone(imported("good", good))
+        self.assertEqual(imported("bad", bad), "deny")
+        self.assertEqual(imported("none", None), "deny")
 
     def test_show_finds_only_the_record_written_for_a_lazygtd_question(self):
         path = self.approve("bash", "--command", "git push origin HEAD:main")

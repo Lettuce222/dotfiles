@@ -87,6 +87,7 @@ hook scriptの配置（`configs/agent/hooks/`）と発火設定（`configs/claud
 - `--worker`の名前は、`claude agents --json --all`にあるworkerの名前でなければ断る。MCPの記録は、本文の無い呼び出し（リアクション、状態の変更）なら`--body-file`を付けずに書け、そのときは本文を持たない呼び出しにだけ一致する
 - 名前を変える前の書き方も、移行のあいだは受け付ける。`add`は`--thread`を`--worker`と同じに扱い、記録の`thread`のkeyは`worker`と同じに読む（新しい記録は`worker`で書く）
 - 文面の決まり（リンク、曜日）は記録があっても確かめ、違反すればexit 2で止める。このとき記録は消さない
+- 計画: 多くのMCPの呼び出し（多くのchに入ってお知らせを送る、など）を1つの承認にまとめる。計画のファイルは`{"calls": [{"tool", "params", "body_key", "body"}, …]}`（200件まで）。`approvals.py plan <計画>`で形と各本文の文面を確かめ、sha256と問いの本文に載せる一覧を出す。lazygtdの問いは`draft_path`に計画、`action`に`{"type": "plan", "worker": …}`を書く。承認されると`lazygtd-approval.py`が呼び出しごとにふつうの記録を1件ずつ書く（`add plan --file <計画>`も同じ）ので、一致の見方と1回だけ使えることは1件ずつの記録と変わらない。記録の寿命は30分に1件1分を足した長さで、3時間まで。`approval-gate.py pre`は、`lazygtd-approval.py`が断る計画の問いの登録を止める。lazygtdはactionを解釈せず、下書き（計画）を1 MiBまで全文表示するので、lazygtd側の変更は要らない
 - 記録を使った呼び出しで、ほかのhookの`ask`によりダイアログが出ても、同じ呼び出しなら1度だけ通す（下の「PreToolUseで使った記録」）
 - 不安定さを許す作り: MCPでは`textlint-mcp.sh`と並んで動くので、textlintが止めたときも記録は消えている。そのときは窓口が記録を書き直す。コマンドの書き方が記録と1文字でも違うとダイアログに戻る
 

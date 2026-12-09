@@ -50,6 +50,10 @@ CLI (run by the orchestrator):
   approvals.py add bash --command '<exact command>' [--worker NAME] [--ttl SECONDS] [--note TEXT]
   approvals.py add mcp --tool <tool name> --params '<json of the other fields>'
                        [--body-file <draft> [--body-key text | body.value]] [--worker NAME] [--ttl] [--note]
+  approvals.py add plan --file <plan.json> [--worker NAME] [--note TEXT]
+      One record per call of the plan (see "plans" below).
+  approvals.py plan <plan.json>
+      Check a plan and print its sha256 and the list for the question body.
   approvals.py list
   approvals.py show --question N
       The unused record written for lazygtd question N, as JSON; exit 4 when there is none.
@@ -57,6 +61,7 @@ CLI (run by the orchestrator):
 
 import argparse
 import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -192,6 +197,19 @@ def check_nested_params(params, path):
 
 
 def mcp_record(tool, params, body_file=None, body_key=None, ttl=DEFAULT_TTL, note="", worker=None):
+    body = None
+    if body_file is not None:
+        p = Path(body_file).expanduser()
+        if not p.is_file():
+            raise ValueError(f"本文のファイルが読めません: {body_file}")
+        body = p.read_text()
+        body_file = str(p)
+    extra = {"body_file": body_file} if body_file is not None else {}
+    return mcp_record_text(tool, params, body, body_key, ttl, note, worker, **extra)
+
+
+def mcp_record_text(tool, params, body=None, body_key=None, ttl=DEFAULT_TTL, note="", worker=None, **extra):
+    """An MCP record whose body is given as text (None: a call without prose)."""
     if not isinstance(params, dict):
         raise ValueError("--params は JSON の object にする")
     path = body_path(body_key) if body_key is not None else None
@@ -201,25 +219,107 @@ def mcp_record(tool, params, body_file=None, body_key=None, ttl=DEFAULT_TTL, not
         raise ValueError("本文は --params に入れず --body-file で渡す")
     if path:
         check_nested_params(params, path)
-    if body_file is None:
+    if body is None:
         if body_key is not None:
             raise ValueError("--body-key には --body-file も付ける")
         # A call without prose (a reaction, a status change).
-        return new_record("mcp", ttl, note, worker, tool=tool, params=params, body_key=None, body_sha256=None)
-    p = Path(body_file).expanduser()
-    if not p.is_file():
-        raise ValueError(f"本文のファイルが読めません: {body_file}")
+        return new_record("mcp", ttl, note, worker, tool=tool, params=params, body_key=None, body_sha256=None, **extra)
+    if not isinstance(body, str):
+        raise ValueError("本文は文字列にする")
     return new_record(
-        "mcp",
-        ttl,
-        note,
-        worker,
-        tool=tool,
-        params=params,
-        body_key=body_key,
-        body_sha256=sha_text(p.read_text()),
-        body_file=str(p),
+        "mcp", ttl, note, worker, tool=tool, params=params, body_key=body_key, body_sha256=sha_text(body), **extra
     )
+
+
+# --- plans: many calls approved at once --------------------------------------
+#
+# A plan is a JSON file listing MCP calls the user approves together (join many
+# channels and post to each, say), so one question stands for all of them:
+#
+#   {"calls": [
+#     {"tool": "mcp__slack__join_channel", "params": {"channel_id": "C1"}},
+#     {"tool": "mcp__slack__send_message", "params": {"channel_id": "C1"},
+#      "body_key": "text", "body": "<the message>"}
+#   ]}
+#
+# Approving it writes one ordinary one-shot record per call (plan_records), so
+# each call is matched as before (tool, every other field, the body's hash,
+# the worker) and works once. A call the plan does not list gets no record.
+
+PLAN_MAX_CALLS = 200
+PLAN_TTL_PER_CALL = 60
+PLAN_TTL_MAX = 3 * 60 * 60
+PLAN_CALL_KEYS = {"tool", "params", "body_key", "body"}
+
+
+def plan_ttl(count):
+    """Seconds a plan's records live: 30 minutes plus a minute per call, at most 3 hours."""
+    return min(PLAN_TTL_MAX, DEFAULT_TTL + PLAN_TTL_PER_CALL * count)
+
+
+def load_plan(path):
+    """The calls of a plan file. Raise ValueError unless every call could be recorded."""
+    p = Path(path).expanduser()
+    try:
+        data = json.loads(p.read_text())
+    except OSError:
+        raise ValueError(f"計画のファイルが読めません: {path}")
+    except ValueError:
+        raise ValueError(f"計画のファイルが JSON ではありません: {path}")
+    calls = data.get("calls") if isinstance(data, dict) else None
+    if not isinstance(calls, list) or not calls:
+        raise ValueError('計画は {"calls": [...]} の形で、呼び出しを 1 つ以上書く')
+    if len(calls) > PLAN_MAX_CALLS:
+        raise ValueError(f"計画の呼び出しは {PLAN_MAX_CALLS} 件までです（{len(calls)} 件）")
+    for i, call in enumerate(calls, 1):
+        if not isinstance(call, dict):
+            raise ValueError(f"計画の {i} 件目が object ではありません")
+        unknown = set(call) - PLAN_CALL_KEYS
+        if unknown:
+            raise ValueError(f"計画の {i} 件目に知らない key があります: {', '.join(sorted(unknown))}")
+        if ("body" in call) != ("body_key" in call):
+            raise ValueError(f"計画の {i} 件目: body と body_key は両方書くか、両方書かない")
+        tool = call.get("tool")
+        if not isinstance(tool, str) or not tool.startswith("mcp__"):
+            raise ValueError(f"計画の {i} 件目: MCP のツール名ではありません: {tool!r}")
+        try:
+            mcp_record_text(tool, call.get("params", {}), call.get("body"), call.get("body_key"))
+        except ValueError as e:
+            raise ValueError(f"計画の {i} 件目: {e}")
+    return calls
+
+
+def plan_records(path, note="", worker=None):
+    """One record per call of the plan, all living plan_ttl(len(calls)) seconds."""
+    calls = load_plan(path)
+    ttl = plan_ttl(len(calls))
+    n = len(calls)
+    return [
+        mcp_record_text(
+            call["tool"], call.get("params", {}), call.get("body"), call.get("body_key"), ttl,
+            f"{note}（{i}/{n}）" if note else f"計画の {i}/{n} 件目", worker,
+            plan=str(Path(path).expanduser()), step=i, steps=n,
+        )
+        for i, call in enumerate(calls, 1)
+    ]
+
+
+def plan_summary(path):
+    """Text for the question body: the count, the lifetime and one line per call."""
+    calls = load_plan(path)
+    lines = [
+        f"計画: {Path(path).expanduser()}",
+        f"呼び出し: {len(calls)} 件（承認すると、1 件ずつ 1 回だけ使える記録を書く。{plan_ttl(len(calls)) // 60} 分で切れる）",
+        "",
+    ]
+    for i, call in enumerate(calls, 1):
+        params = json.dumps(call.get("params", {}), ensure_ascii=False, sort_keys=True)
+        body = ""
+        if call.get("body") is not None:
+            first = next((ln.strip() for ln in call["body"].splitlines() if ln.strip()), "")
+            body = f" / {call['body_key']}: {len(call['body'])} 文字「{first[:40]}」"
+        lines.append(f"{i}. {call['tool']} {params}{body}")
+    return "\n".join(lines)
 
 
 def save(record, directory=None):
@@ -529,9 +629,10 @@ def main(argv=None):
 
     add = sub.add_parser("add")
     kinds = add.add_subparsers(dest="kind", required=True)
-    for name in ("bash", "mcp"):
+    for name in ("bash", "mcp", "plan"):
         p = kinds.add_parser(name)
-        p.add_argument("--ttl", type=int, default=DEFAULT_TTL, help="有効な秒数（既定 1800）")
+        if name != "plan":  # a plan's records live plan_ttl(calls)
+            p.add_argument("--ttl", type=int, default=DEFAULT_TTL, help="有効な秒数（既定 1800）")
         p.add_argument("--note", default="", help="何を承認したか（ダイアログの代わりに記録に残す）")
         p.add_argument(
             "--worker",
@@ -542,6 +643,8 @@ def main(argv=None):
         )
         if name == "bash":
             p.add_argument("--command", required=True, help="実行するコマンドそのもの")
+        elif name == "plan":
+            p.add_argument("--file", required=True, help="計画のファイル（呼び出しごとに 1 件の記録を書く）")
         else:
             p.add_argument("--tool", required=True, help="MCP のツール名（mcp__…）")
             p.add_argument("--params", default="{}", help="本文以外の引数の JSON")
@@ -551,8 +654,12 @@ def main(argv=None):
     sub.add_parser("list")
     show = sub.add_parser("show")
     show.add_argument("--question", type=int, required=True, help="lazygtd の問いの ID")
+    plan = sub.add_parser("plan", help="計画のファイルを確かめ、問いの本文に載せる一覧と sha256 を出す")
+    plan.add_argument("file")
     args = ap.parse_args(argv)
 
+    if args.cmd == "plan":
+        return check_plan(args.file)
     if args.cmd == "list":
         for _, rec in load_all():
             print(json.dumps(rec, ensure_ascii=False))
@@ -574,15 +681,46 @@ def main(argv=None):
         return 2
     try:
         if args.kind == "bash":
-            rec = bash_record(args.command, args.ttl, args.note, args.worker)
+            recs = [bash_record(args.command, args.ttl, args.note, args.worker)]
+        elif args.kind == "plan":
+            recs = plan_records(args.file, args.note, args.worker)
         else:
-            rec = mcp_record(
-                args.tool, json.loads(args.params), args.body_file, args.body_key, args.ttl, args.note, args.worker
-            )
+            recs = [
+                mcp_record(
+                    args.tool, json.loads(args.params), args.body_file, args.body_key, args.ttl, args.note, args.worker
+                )
+            ]
     except ValueError as e:
         print(f"approvals.py: {e}", file=sys.stderr)
         return 2
-    print(save(rec))
+    for rec in recs:
+        print(save(rec))
+    return 0
+
+
+def check_plan(path):
+    """`plan FILE`: check a plan (shape, and the prose rules of external-post-guard.py
+    on every body), then print its sha256 and the list for the question body."""
+    try:
+        calls = load_plan(path)
+    except ValueError as e:
+        print(f"approvals.py: {e}", file=sys.stderr)
+        return 2
+    guard = None
+    spec = importlib.util.spec_from_file_location("external_post_guard", Path(__file__).resolve().parent / "external-post-guard.py")
+    if spec is not None and spec.loader is not None:
+        guard = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(guard)
+    status = 0
+    for i, call in enumerate(calls, 1):
+        found = guard.problems(call["body"]) if guard is not None and call.get("body") is not None else []
+        if found:
+            status = 1
+            print(f"{i} 件目（{call['tool']}）:\n" + "\n".join(found), file=sys.stderr)
+    if status:
+        return status
+    print(f"sha256: {sha_file(path)}")
+    print(plan_summary(path))
     return 0
 
 

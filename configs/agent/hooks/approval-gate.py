@@ -40,6 +40,9 @@ through once the user approved it there (approvals.py).
       question of kind approval or send (`lazygtd question-import FILE`, the
       kind read from FILE) -> deny. Approvals are put to the user by the
       orchestrator.
+    - a question of kind approval or send whose body file the TUI's hook would
+      refuse, or whose plan (action type plan) approvals.load_plan rejects ->
+      deny, so the user is not asked for an approval that cannot be written.
     - a one-shot record for this session matches the call -> allow, consume
       it. This covers calls that get no dialog but would be refused, such as
       auto mode classifier blocks. gh writes and MCP calls with prose are left
@@ -195,6 +198,21 @@ def unapprovable_body(question):
     for f in files:
         if not isinstance(draft, str) or not same_file(f, draft):
             return f
+    return None
+
+
+def plan_error(question):
+    """Why lazygtd-approval.py would refuse the plan of a question with action type plan, or None."""
+    action = question.get("action")
+    if question.get("kind") not in APPROVAL_KINDS or not isinstance(action, dict) or action.get("type") != "plan":
+        return None
+    draft = question.get("draft_path")
+    if not isinstance(draft, str):
+        return "計画の承認には、計画のファイルを draft_path に書きます"
+    try:
+        approvals.load_plan(draft)
+    except ValueError as e:
+        return str(e)
     return None
 
 
@@ -363,6 +381,17 @@ def on_pre(data):
                         "permissionDecisionReason": f"問いのコマンドが本文のファイル（{body}）を読みますが、問いの下書きではありません。"
                         "このままでは、ユーザーが TUI で承認しても lazygtd-approval.py が断ります。"
                         "問いに draft_path（そのファイルの絶対パス）と draft_sha256（shasum -a 256 の値）を足してから登録してください。",
+                    },
+                )
+                return 0
+            error = plan_error(question)
+            if error:
+                emit(
+                    "PreToolUse",
+                    {
+                        "permissionDecision": "deny",
+                        "permissionDecisionReason": f"問いの計画を、ユーザーが TUI で承認しても lazygtd-approval.py が断ります: {error}"
+                        "。`python3 ~/.claude/hooks/approvals.py plan <計画>` で確かめて直してから登録してください。",
                     },
                 )
                 return 0

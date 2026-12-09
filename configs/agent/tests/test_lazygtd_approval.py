@@ -201,6 +201,54 @@ class RecordTest(unittest.TestCase):
         ]):
             self.assertEqual(self.run_hook(self.question(question=40 + i, **{**send, **bad}))[0], 1, bad)
 
+    def write_plan(self, calls):
+        plan = Path(self.tmp.name) / "plan.json"
+        plan.write_text(json.dumps({"calls": calls}, ensure_ascii=False, indent=1))
+        return plan, hashlib.sha256(plan.read_bytes()).hexdigest()
+
+    def plan_question(self, plan, digest, **fields):
+        q = self.question(kind="send", destination="3 件（一覧は計画）", draft_path=str(plan),
+                          draft_sha256=digest, command=None, action={"type": "plan", "worker": "impl-x"})
+        q.update(fields)
+        return q
+
+    def test_a_plan_writes_one_record_per_call(self):
+        calls = [
+            {"tool": "mcp__slack__join_channel", "params": {"channel_id": "C1"}},
+            {"tool": "mcp__slack__send_message", "params": {"channel_id": "C1"}, "body_key": "text", "body": "お知らせ 1"},
+            {"tool": "mcp__slack__send_message", "params": {"channel_id": "C2"}, "body_key": "text", "body": "お知らせ 2"},
+        ]
+        plan, digest = self.write_plan(calls)
+        code, err = self.run_hook(self.plan_question(plan, digest))
+        self.assertEqual(code, 0, err)
+        recs = sorted(self.records(), key=lambda r: r["step"])
+        self.assertEqual([r["step"] for r in recs], [1, 2, 3])
+        for rec, call in zip(recs, calls):
+            self.assertEqual((rec["question"], rec["source"], rec["worker"], rec["steps"]), (7, "lazygtd", "impl-x", 3))
+            self.assertEqual(rec["expires_at"] - rec["created_at"], approvals.plan_ttl(3))
+            tin = {**call["params"], **({call["body_key"]: call["body"]} if "body" in call else {})}
+            self.assertTrue(approvals.match(rec, call["tool"], tin)[0])
+        # もう一度呼ばれても、同じ問いの記録は書き足さない
+        self.assertEqual(self.run_hook(self.plan_question(plan, digest))[0], 0)
+        self.assertEqual(len(self.records()), 3)
+
+    def test_a_plan_that_changed_or_is_broken_is_refused(self):
+        plan, digest = self.write_plan([{"tool": "mcp__slack__join_channel", "params": {"channel_id": "C1"}}])
+        plan.write_text(plan.read_text() + "\n")
+        self.assertEqual(self.run_hook(self.plan_question(plan, digest))[0], 1)
+        for i, calls in enumerate([
+            [],
+            [{"tool": "Bash", "params": {}}],
+            [{"tool": "mcp__slack__send_message", "params": {"channel_id": "C1", "text": "本文"}}],
+            [{"tool": "mcp__slack__send_message", "params": {"channel_id": "C1"}, "body": "本文"}],
+            [{"tool": "mcp__slack__join_channel", "params": {}, "extra": 1}],
+        ]):
+            plan, digest = self.write_plan(calls)
+            self.assertEqual(self.run_hook(self.plan_question(plan, digest, question=60 + i))[0], 1, calls)
+        plan, digest = self.write_plan([{"tool": "mcp__slack__join_channel", "params": {}}])
+        self.assertEqual(self.run_hook(self.plan_question(plan, digest, question=70, draft_path=None))[0], 1)
+        self.assertEqual(self.records(), [])
+
     def test_an_mcp_send_with_a_nested_body(self):
         # Confluence のページ作成: 本文は body.value、format は params の body に書く
         tool = "mcp__plugin_brucke_brucke-atlassian__createConfluenceContent"

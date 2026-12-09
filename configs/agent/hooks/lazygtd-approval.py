@@ -22,6 +22,12 @@ The question's `action`:
         {"params": {"cloudId": "…", "body": {"format": "markdown"}}, "body_key": "body.value"}
       approves body {"format": "markdown", "value": <draft>} (approvals.py).
 
+  {"type": "plan", "worker": null | "<worker name>"}
+      Approves every MCP call of the plan file given as the question's draft
+      (approvals.py, "plans"): one one-shot record per call, so the user
+      approves many calls (join and post to many channels) in one question.
+      The draft's sha256 ties the records to the plan the user read.
+
   Without `action`, a question with a command is {"type": "bash", "worker": null}.
   `worker` null means the orchestrator runs it. A worker name need not be
   running yet: the orchestrator may start that worker after the approval.
@@ -197,8 +203,8 @@ def same_file(a, b):
     return os.path.realpath(os.path.expanduser(a)) == os.path.realpath(os.path.expanduser(b))
 
 
-def build_record(question):
-    """The approvals.py record the question approves."""
+def build_records(question):
+    """The approvals.py records the question approves (one, or one per call of a plan)."""
     kind = question.get("kind")
     if kind not in ("approval", "send"):
         raise Refused(f"承認の問いではありません（kind {kind}）")
@@ -258,10 +264,22 @@ def build_record(question):
             rec = approvals.mcp_record(tool, params, draft, body_key, note=note, worker=worker)
         except ValueError as e:
             raise Refused(str(e))
+    elif kind_of_action == "plan":
+        if command is not None:
+            raise Refused("計画の承認に command は書きません")
+        if draft is None:
+            raise Refused("計画の承認には、計画のファイルを draft_path に書きます")
+        try:
+            recs = approvals.plan_records(draft, note=note, worker=worker)
+        except ValueError as e:
+            raise Refused(str(e))
+        if approvals.sha_file(draft) != digest:  # changed while it was read
+            raise Refused("下書きが問いの sha256 と合いません")
+        return [{**r, "question": qid, "item": question.get("item_id"), "source": "lazygtd"} for r in recs]
     else:
-        raise Refused(f"action.type は bash か mcp です: {kind_of_action}")
+        raise Refused(f"action.type は bash か mcp か plan です: {kind_of_action}")
     rec.update(question=qid, item=question.get("item_id"), source="lazygtd")
-    return rec
+    return [rec]
 
 
 def main(stdin=None, env=None, check=check_tui, directory=None):
@@ -278,8 +296,8 @@ def main(stdin=None, env=None, check=check_tui, directory=None):
         if approvals.for_question(question.get("question"), directory) is not None:
             print("この問いの承認の記録は、もう書いてあります", file=sys.stderr)
             return 0
-        rec = build_record(question)
-        approvals.save(rec, directory)
+        for rec in build_records(question):
+            approvals.save(rec, directory)
     except Refused as e:
         print(f"lazygtd-approval: {e}", file=sys.stderr)
         return 1
