@@ -16,7 +16,7 @@ description: 窓口（orchestrator）が起動する見張りの worker chore-hu
 - ローカルで書き換えてよいのは、`~/hub/state/` の見張りの状態（`watch.py` と `ensure_orchestrator.py` が書くもの）と、lazygtd の連絡待ちの項目（下の手順 4）だけ。lazygtd は、解けた連絡待ちを次の行動に戻すことだけに使い、項目を足したり、題名や本文を書き換えたりしない。lazygtd への書き込みには `--by chore-hub-watch` を付ける。
 - ローカルに残すのは、出来事の key、リンク、1 行の要点だけ。Slack の本文や PR の差分を写さない。
 - 新しい出来事も lazygtd の変化も無ければ、窓口に何も送らない。
-- 失敗しても自分で直さない。同じ失敗が 3 回続いたら、窓口に「ブロック」として 1 度だけ知らせる。
+- 失敗しても自分で直さない。GitHub・Slack・lazygtd を読めなかったときは、下の「読めなかったとき」に従う。ほかの失敗（`ensure_orchestrator.py` など）は、同じ失敗が 3 回続いたら、窓口に「ブロック」として 1 度だけ知らせる。
 
 ## 1 回の手順
 
@@ -29,19 +29,33 @@ description: 窓口（orchestrator）が起動する見張りの worker chore-hu
    - `comment`: 自分の PR への、ほかの人の新しいコメント（PR ごとにまとめる。`note` は書いた人）
    - `incomplete`: 検索の結果を全部は読めなかった（1 日 1 回）。見えていない PR があるので、`title` の件数を「読み残し」の行で窓口に知らせる
    - `watch.json` の `quiet_branches` に合う自分の PR は、CI の失敗と bot の動きが出ない。人のコメントと変更要求は出る
-3. Slack: 利用できる読み取りツールで、自分宛てのメンションを読む。ツールが無ければこの手順を省く。
+   - 終了コードが 2 なら、GitHub を読めていない（何も記録していない）。下の「読めなかったとき」に従い、手順 3 に進む。
+3. Slack: 利用できる読み取りツールで、自分宛てのメンションを読む。ツールが無ければこの手順を省く。ツールがエラーを返したら、下の「読めなかったとき」に従う。
    - 検索の形式は使うツールの説明に従い、認証中のユーザーへのメンションに絞る。
    - 直近 7 日間の公開・非公開チャンネルを対象にし、DM は読まない。知らせ済みの項目は `seen` で除く。
    - 自分が書いたメッセージは除く。
-   - 1 件ごとに `{"key": "slack:<channel ID>/<ts>", "url": "<permalink>", "title": "<#チャンネル名> <書いた人>: <要点を 1 行>", "kind": "mention"}` を作り、まとめて `watch.py seen slack` の標準入力に渡す。出てきたものだけが新しい出来事で、もう記録済み。
-4. lazygtd の連絡待ち: `python3 ~/.claude/skills/agents-watch/scripts/watch.py waiting` を実行する（項目の形と決まりは `agents-orchestrator` の「項目の一覧」）。連絡待ちのうち、`watch` の PR がすべて merge・close 済みのものは、スクリプトがもう `lazygtd watch-resolve` で次の行動に戻している。出力の 1 行ごとに次のように扱う。
+   - 1 件ごとに `{"key": "slack:<channel ID>/<ts>", "url": "<permalink>", "title": "<#チャンネル名> <書いた人>: <要点を 1 行>", "kind": "mention"}` を作り、まとめて `watch.py seen slack` の標準入力に渡す。出てきたものだけが新しい出来事で、もう記録済み。メンションが 0 件でも空の標準入力で実行する（読めたことを記録し、続けて失敗した数を消す）。
+4. lazygtd の連絡待ち: `python3 ~/.claude/skills/agents-watch/scripts/watch.py waiting` を実行する（項目の形と決まりは `agents-orchestrator` の「項目の一覧」）。終了コードが 2 なら、PR の状態か lazygtd を読めていない。下の「読めなかったとき」に従い、この手順を省く。連絡待ちのうち、`watch` の PR がすべて merge・close 済みのものは、スクリプトがもう `lazygtd watch-resolve` で次の行動に戻している。出力の 1 行ごとに次のように扱う。
    - `resolved`: もう戻っている。窓口への知らせに載せる（`then` があれば、それが次にやること）。
    - `open`: まだ開いている PR を待つ項目。`who` の人を待つ項目（「〇〇のレビュー待ち」など）で、`prs` の `reviews` にその人の `APPROVED`・`CHANGES_REQUESTED`・`COMMENTED` があれば（`who` が無い項目なら `reviewDecision` が `APPROVED` か `CHANGES_REQUESTED` なら）、待ちは解けている。項目を書いたあとのレビューかは分からないので、題名や `then` に「approve 済み」など、もう受け取ったレビューが書いてあれば解けたとみなさない。解けていれば `lazygtd move <id> <revision> next --by chore-hub-watch` で次の行動に戻し、知らせに載せる。それ以外は何もしない。
    - PR の無い連絡待ち（申請中など）は、手順 2・3 の出来事で解けたことがはっきり分かるときだけ（例: 待っていた人からの「割り当てました」のメンション）、`lazygtd show <id>` で revision を読んでから `lazygtd move <id> <revision> next --by chore-hub-watch` で戻し、知らせに載せる。分からなければ触らない。
    - lazygtd が revision の食い違い（終了コード 3）で断ったら、ユーザーか窓口が同時に書き換えている。その回は触らず、次の回に任せる。
    - 同じ項目を、前の回と同じ中身で何度も知らせない。
 5. 1 件ごとに、急ぎかどうかを決める（下の「急ぎかどうか」）。
-6. 新しい出来事か lazygtd の変化があれば、窓口に SendMessage（`to: "orchestrator"`）で 1 通にまとめて送る。`orchestrator` が 2 つ見つかって送れないときは、いちばん最近動いたほうの ref を付けて送り直す。
+6. 新しい出来事か lazygtd の変化があれば、窓口に SendMessage（`to: "orchestrator"`）で 1 通にまとめて送る。`orchestrator` が 2 つ見つかって送れないときは、いちばん最近動いたほうの ref を付けて送り直す。知らせる「ブロック:」の行（下の「読めなかったとき」）があれば、同じ 1 通の先頭に置く。
+
+## 読めなかったとき
+
+GitHub・Slack・lazygtd を読めなかった回を、出来事の無い回と取り違えない。読めなかったのに空の結果として扱うと、読み落としが見えなくなる。
+
+- `watch.py prs`・`watch.py waiting` は、読めなかったら何も記録せず、終了コード 2 で終わる。標準エラーに、どのサブコマンドで何を読めなかったかと理由、続けて何回目かを出す（`watch.py: prs: GitHub の検索（自分の PR）を読めません（認証切れ、1 回続けて）: …`）。GraphQL の errors が付いたときと、SAML の SSO が切れて検索の結果から組織が除かれたとき（gh は 0 で終わり、結果が減るだけ）も、読めなかったとみなす。
+- Slack の読み取りツールがエラーを返したら、`python3 ~/.claude/skills/agents-watch/scripts/watch.py failed slack '<エラーの要点を 1 行>' --what 'Slack のメンション'` を実行する。標準出力に同じ形の行が出る。
+- 続けて失敗した回数は、スクリプトが `~/hub/state/watch-failures.json` にサブコマンド（`prs`・`waiting`・`slack`）ごとに数え、読めたら消す。知らせる回だけ「ブロック:」で始まる行を出す。
+  - 認証切れ（SAML の SSO、401、`invalid_auth` など）は、待っても直らないので 1 回目に出す。行に、ユーザーがすること（GitHub なら `gh auth login -h github.com -w` でログインし直して組織の SSO を許可する）が書いてある。
+  - ほかの失敗（タイムアウト、接続の切れなど）は、次の回に読み直せることが多いので、3 回続いたときに出す。
+  - 同じ原因が続くあいだは、もう出さない。原因が変わるか、一度読めてからまた読めなくなったら、また出す。
+- 「ブロック:」の行が出たら、その行を 1 行目にそのまま使い、窓口に SendMessage で送る（ほかの新着があれば同じ 1 通にまとめる）。2 行目は「あなたの番:」で、行に書いてあるユーザーのすることを書く。「ブロック:」の行が無ければ、読めなかったことは窓口に知らせない（自分で直そうともしない）。
+- 読めなかったものの続きの手順（`prs` が読めなかった回の lazygtd の判定など）は、読めた分だけで進める。読めなかった PR を、閉じた・動きが無いとみなさない。
 
 ## 急ぎかどうか
 

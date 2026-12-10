@@ -38,8 +38,18 @@ Usage:
       prs は URL ごとの {state, reviewDecision, isDraft, reviews: [{author, state}]}。lazygtd の DB は
       LAZYGTD_DB（無ければ lazygtd の既定）、実行ファイルは LAZYGTD（無ければ PATH の lazygtd）。
 
+  watch.py failed <source> <message> [--what <何を読もうとしたか>]
+      スクリプトの外（Slack の MCP など）で読めなかったことを記録し、下の「読めなかったとき」の行を標準出力に出す。
+      終了コードは常に 0。同じ source の seen が成功すると、続けて失敗した記録は消える。
+
 出来事の形: {"source", "kind", "key", "keys"?, "url", "title", "repo"?, "note"?, "at"}
-gh か lazygtd が失敗したら標準エラーに理由を出して終了コード 2 で終わる。
+
+読めなかったとき（prs・waiting）:
+  gh・lazygtd が失敗した、GraphQL の errors が付いた（消えた PR の NOT_FOUND は除く）、SAML の SSO が切れて
+  検索の結果から組織が除かれた（X-GitHub-SSO: partial-results）ときは、何も記録せず、標準エラーに
+  「watch.py: <サブコマンド>: <何>を読めません（<認証切れ|失敗>、<N> 回続けて）: <理由>」を出して終了コード 2 で終わる。
+  続けて失敗した回数は watch-failures.json にサブコマンドごとに数え、読めたら消す。認証切れは 1 回目、
+  ほかは 3 回目にだけ、窓口へそのまま送る「ブロック: …」の行を足す（認証切れの行には、ユーザーがすることを書く）。
 """
 
 from __future__ import annotations
@@ -65,6 +75,10 @@ DEFAULTS = {
 }
 
 STALE_AFTER = dt.timedelta(hours=1)
+
+# 読めなかったことを数えるファイルと、何回続いたら窓口に知らせるか。認証切れは待っても直らないので 1 回目で知らせる。
+FAILURES = "watch-failures.json"
+NOTIFY_AFTER = {"auth": 1, "error": 3}
 
 PR_COMMON = "number title url isDraft headRefOid headRefName repository{nameWithOwner}"
 
@@ -95,6 +109,8 @@ PR_RE = re.compile(r"https://github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)/pul
 # 並びを固定し、ページのあいだで順番が入れ替わって抜けるのを防ぐ。上限を超えたら新しいほうを残す。
 REQUEST_SEARCH = "is:pr is:open -is:draft archived:false user-review-requested:@me sort:created-desc"
 OWN_SEARCH = "is:pr is:open archived:false author:@me sort:created-desc"
+# SSO が切れて結果から除かれた組織があるかを確かめる検索。レビュー依頼と自分の PR の両方を含む。
+SSO_SEARCH = "is:pr is:open archived:false involves:@me"
 
 # GitHub の検索が返す件数の上限。
 SEARCH_LIMIT = 1000
@@ -103,8 +119,61 @@ REQUEST_PAGE = 50
 OWN_PAGE = 20
 
 
-class GhError(RuntimeError):
-    pass
+class ReadError(RuntimeError):
+    """外のもの（gh・lazygtd・Slack）を読めなかった。what は何を読もうとしたか、detail は相手が返した理由。"""
+
+    source = "外のもの"
+    auth_re = re.compile(r"(?!)")
+    auth_action = ""
+
+    def __init__(self, detail: str, what: str = ""):
+        super().__init__(detail)
+        self.detail = detail
+        self.what = what
+
+    @property
+    def cause(self) -> str:
+        """auth（認証切れ。ユーザーが直すまで続く）か error（ほかの失敗。次の回に読み直す）。"""
+        return "auth" if self.auth_re.search(self.detail) else "error"
+
+    def lines(self, command: str, streak: int, notify: bool) -> list[str]:
+        """標準エラーに出す行。notify のときだけ、窓口へそのまま送る「ブロック:」の行を足す。"""
+        what = self.what or self.source
+        # 英数字で終わる名前（login、Slack）は、続く仮名とのあいだを空ける。
+        what_ = what + " " if what[-1:].isascii() and what[-1:].isalnum() else what
+        label = "認証切れ" if self.cause == "auth" else "失敗"
+        detail = " ".join(self.detail.split())[:300]
+        out = [f"watch.py: {command}: {what_}を読めません（{label}、{streak} 回続けて）: {detail}"]
+        if notify:
+            if self.cause == "auth":
+                out.append(f"ブロック: 見張りの {command} が {what_}を読めません（認証切れ）。{self.auth_action}")
+            else:
+                out.append(f"ブロック: 見張りの {command} が {what_}を {streak} 回続けて読めません: {detail}")
+        return out
+
+
+class GhError(ReadError):
+    source = "GitHub"
+    # SAML の SSO が切れた・許可されていない、トークンが無効、ログインしていない。
+    auth_re = re.compile(
+        r"SAML|single sign-on|\bSSO\b|token's access was revoked|Bad credentials|HTTP 401|401 Unauthorized"
+        r"|gh auth login|not logged in|authentication required",
+        re.I,
+    )
+    auth_action = (
+        "手元で `gh auth login -h github.com -w` を実行してログインし直し、"
+        "ブラウザで組織の SSO（Authorize）を許可してください"
+    )
+
+
+class SlackError(ReadError):
+    source = "Slack"
+    auth_re = re.compile(
+        r"invalid_auth|not_authed|token_revoked|token_expired|account_inactive|HTTP 401|Unauthorized"
+        r"|authenticat|re-?auth",
+        re.I,
+    )
+    auth_action = "Claude Code の `/mcp` で Slack のサーバーを認証し直してください"
 
 
 # ---------------------------------------------------------------------------
@@ -174,6 +243,50 @@ def write_heartbeat(directory: Path, now: dt.datetime) -> None:
         (directory / "watch-heartbeat").write_text(now.isoformat(timespec="seconds") + "\n")
     except OSError as e:
         print(f"watch.py: 心拍を書けません: {e}", file=sys.stderr)
+
+
+def note_failure(directory: Path, command: str, cause: str, now: dt.datetime) -> tuple[int, bool]:
+    """読めなかったことを watch-failures.json に数える。(続けて失敗した回数, 窓口に知らせるか) を返す。
+
+    知らせるのは、続けて失敗した回数が NOTIFY_AFTER に届いた 1 回だけ。原因が変わったら数え直す。
+    状態を書けなくても、知らせの判定は続ける。
+    """
+    failures = _read_failures(directory)
+    last = failures.get(command) or {}
+    count = last.get("count", 0) + 1 if last.get("cause") == cause else 1
+    since = last.get("since") if count > 1 else now.isoformat(timespec="seconds")
+    failures[command] = {"cause": cause, "count": count, "since": since}
+    _write_failures(directory, failures)
+    return count, count == NOTIFY_AFTER.get(cause, NOTIFY_AFTER["error"])
+
+
+def clear_failure(directory: Path, command: str) -> None:
+    """読めたら、続けて失敗した記録を消す（次に読めなくなったら、また知らせる）。"""
+    failures = _read_failures(directory)
+    if failures.pop(command, None) is not None:
+        _write_failures(directory, failures)
+
+
+def _read_failures(directory: Path) -> dict:
+    try:
+        data = json.loads((directory / FAILURES).read_text())
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _write_failures(directory: Path, failures: dict) -> None:
+    try:
+        directory.mkdir(parents=True, exist_ok=True)
+        (directory / FAILURES).write_text(json.dumps(failures, ensure_ascii=False, indent=1) + "\n")
+    except OSError as e:
+        print(f"watch.py: {FAILURES} を書けません: {e}", file=sys.stderr)
+
+
+def report_failure(directory: Path, command: str, error: ReadError, now: dt.datetime, out=None) -> None:
+    count, notify = note_failure(directory, command, error.cause, now)
+    for line in error.lines(command, count, notify):
+        print(line, file=out or sys.stderr)
 
 
 def read_heartbeat(directory: Path) -> dt.datetime | None:
@@ -323,23 +436,65 @@ def stamp(events: list[dict], now: dt.datetime) -> list[dict]:
 # gh
 
 
-def gh(args: list[str]) -> str:
+def run_gh(args: list[str], what: str) -> subprocess.CompletedProcess:
     cmd = [os.environ.get("AGENT_WATCH_GH", "gh"), *args]
     try:
-        res = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=60)
     except (OSError, subprocess.TimeoutExpired) as e:
-        raise GhError(f"gh を実行できません: {e}") from e
+        raise GhError(f"gh を実行できません: {e}", what) from e
+
+
+def gh(args: list[str], what: str = "") -> str:
+    res = run_gh(args, what)
     if res.returncode != 0:
-        raise GhError(res.stderr.strip() or f"gh が終了コード {res.returncode} で失敗しました")
+        raise GhError(res.stderr.strip() or f"gh が終了コード {res.returncode} で失敗しました", what)
     return res.stdout
 
 
-def search(query: str, q: str, page: int) -> tuple[list[dict], int, int]:
+def graphql_errors(payload: dict, allowed: tuple[str, ...] = ()) -> str:
+    """GraphQL の errors のうち、type が allowed に無いものの message をまとめる。無ければ空。"""
+    messages = [
+        (e.get("message") or e.get("type") or "不明なエラー") if isinstance(e, dict) else e
+        for e in payload.get("errors") or []
+        if not (isinstance(e, dict) and e.get("type") in allowed)
+    ]
+    return "; ".join(dict.fromkeys(str(m) for m in messages))
+
+
+def split_headers(output: str) -> tuple[dict[str, str], str]:
+    """`gh api -i` の出力を (小文字にしたヘッダー, 本文) に分ける。"""
+    if not output.startswith("HTTP/"):
+        return {}, output
+    head, *rest = re.split(r"\r?\n\r?\n", output, maxsplit=1)
+    headers = {}
+    for line in head.splitlines()[1:]:
+        name, sep, value = line.partition(":")
+        if sep:
+            headers[name.strip().lower()] = value.strip()
+    return headers, rest[0] if rest else ""
+
+
+def check_sso() -> None:
+    """SSO が切れた組織の PR を、GitHub の検索は何も言わずに結果から除く。REST の検索のヘッダーで確かめる。
+
+    除いたときは X-GitHub-SSO: partial-results; organizations=<ID> が付く。
+    """
+    what = "GitHub の検索（SSO の確認）"
+    path = "search/issues?" + urllib.parse.urlencode({"q": SSO_SEARCH, "per_page": 1})
+    headers, _ = split_headers(gh(["api", "-i", path], what))
+    sso = headers.get("x-github-sso", "")
+    if "partial-results" in sso:
+        orgs = sso.split("organizations=", 1)[1] if "organizations=" in sso else "不明"
+        raise GhError(f"SAML の SSO が切れた組織の結果が除かれています（組織の ID: {orgs}）", what)
+
+
+def search(query: str, q: str, page: int, name: str = "") -> tuple[list[dict], int, int]:
     """検索を最後のページまで読む。(PR, 読めた件数, GitHub が数えた件数) を返す。
 
     読んでいるあいだに PR が増えると、ページの境目の PR が 2 度出る。PR は重ねず、読めた件数には数える
-    （GitHub が数えた件数も増えているため）。
+    （GitHub が数えた件数も増えているため）。GraphQL の errors が付いたら、読めなかったとみなす。
     """
+    what = f"GitHub の検索（{name}）" if name else "GitHub の検索"
     prs: dict[str, dict] = {}
     read = fetched = 0
     after = None
@@ -347,7 +502,14 @@ def search(query: str, q: str, page: int) -> tuple[list[dict], int, int]:
         args = ["api", "graphql", "-f", f"query={query}", "-f", f"q={q}", "-F", f"n={page}"]
         if after:
             args += ["-f", f"after={after}"]
-        result = json.loads(gh(args))["data"]["search"]
+        try:
+            payload = json.loads(gh(args, what))
+        except json.JSONDecodeError as e:
+            raise GhError(f"gh の出力が JSON ではありません: {e}", what) from e
+        errors = graphql_errors(payload)
+        if errors or not (payload.get("data") or {}).get("search"):
+            raise GhError(errors or "検索の結果がありません", what)
+        result = payload["data"]["search"]
         fetched += len(result["nodes"])
         for pr in result["nodes"]:
             if pr:
@@ -360,9 +522,12 @@ def search(query: str, q: str, page: int) -> tuple[list[dict], int, int]:
 
 
 def github_events(cfg: dict, now: dt.datetime) -> list[dict]:
-    me = gh(["api", "user", "--jq", ".login"]).strip()
-    requested, *requested_counts = search(REQUEST_QUERY, REQUEST_SEARCH, REQUEST_PAGE)
-    own, *own_counts = search(OWN_QUERY, OWN_SEARCH, OWN_PAGE)
+    me = gh(["api", "user", "--jq", ".login"], "GitHub の自分の login").strip()
+    if not me:
+        raise GhError("login が空です", "GitHub の自分の login")
+    check_sso()
+    requested, *requested_counts = search(REQUEST_QUERY, REQUEST_SEARCH, REQUEST_PAGE, "レビュー依頼")
+    own, *own_counts = search(OWN_QUERY, OWN_SEARCH, OWN_PAGE, "自分の PR")
     events = review_request_events(requested, me)
     events += own_pr_events(own, me, cfg["ignore_authors"], cfg["quiet_branches"], cfg["bot_authors"])
     for name, q, (read, total) in (
@@ -377,9 +542,13 @@ def github_events(cfg: dict, now: dt.datetime) -> list[dict]:
 
 
 def pr_states(urls: list[str]) -> dict[str, dict]:
-    """PR の URL ごとに {state, reviewDecision, isDraft, reviews} を返す。読むだけ。読めない PR は入らない。"""
+    """PR の URL ごとに {state, reviewDecision, isDraft, reviews} を返す。読むだけ。
+
+    消えた PR（errors の type が NOT_FOUND）は入らない。SSO の切れなど、ほかの errors が付いたら読めなかったとみなす。
+    """
     if not urls:
         return {}
+    what = "連絡待ちの PR の状態"
     parts = []
     for i, url in enumerate(urls):
         owner, name, number = PR_RE.fullmatch(url).groups()
@@ -388,18 +557,16 @@ def pr_states(urls: list[str]) -> dict[str, dict]:
             f"{{pullRequest(number:{number}){{state reviewDecision isDraft"
             f" latestReviews(first:20){{nodes{{author{{login}} state}}}}}}}}"
         )
-    cmd = [os.environ.get("AGENT_WATCH_GH", "gh"), "api", "graphql", "-f", "query=query{" + " ".join(parts) + "}"]
+    res = run_gh(["api", "graphql", "-f", "query=query{" + " ".join(parts) + "}"], what)
+    # 見つからない PR があると errors が付き gh も失敗するが、data の残りは使える。
     try:
-        res = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
-    except (OSError, subprocess.TimeoutExpired) as e:
-        raise GhError(f"gh を実行できません: {e}") from e
-    # 見つからない PR があると errors が付くが、data の残りは使える。
-    try:
-        data = json.loads(res.stdout or "{}").get("data") or {}
+        payload = json.loads(res.stdout or "{}")
     except json.JSONDecodeError as e:
-        raise GhError(res.stderr.strip() or str(e)) from e
-    if not data and res.returncode != 0:
-        raise GhError(res.stderr.strip() or f"gh が終了コード {res.returncode} で失敗しました")
+        raise GhError(res.stderr.strip() or str(e), what) from e
+    errors = graphql_errors(payload, allowed=("NOT_FOUND",))
+    data = payload.get("data") or {}
+    if errors or (not data and res.returncode != 0):
+        raise GhError(errors or res.stderr.strip() or f"gh が終了コード {res.returncode} で失敗しました", what)
     out = {}
     for i, url in enumerate(urls):
         pr = (data.get(f"p{i}") or {}).get("pullRequest")
@@ -414,20 +581,21 @@ def pr_states(urls: list[str]) -> dict[str, dict]:
 # lazygtd の連絡待ち
 
 
-class LazygtdError(RuntimeError):
-    pass
+class LazygtdError(ReadError):
+    source = "lazygtd"
 
 
 def lazygtd(args: list[str]) -> str:
     cmd = [os.environ.get("LAZYGTD") or "lazygtd"]
     if os.environ.get("LAZYGTD_DB"):
         cmd += ["--db", os.environ["LAZYGTD_DB"]]
+    what = f"lazygtd（{args[0]}）" if args else "lazygtd"
     try:
         res = subprocess.run(cmd + args, capture_output=True, text=True, timeout=60)
     except (OSError, subprocess.TimeoutExpired) as e:
-        raise LazygtdError(f"lazygtd を実行できません: {e}") from e
+        raise LazygtdError(f"lazygtd を実行できません: {e}", what) from e
     if res.returncode != 0:
-        raise LazygtdError(res.stderr.strip() or f"lazygtd が終了コード {res.returncode} で失敗しました")
+        raise LazygtdError(res.stderr.strip() or f"lazygtd が終了コード {res.returncode} で失敗しました", what)
     return res.stdout
 
 
@@ -461,9 +629,12 @@ def waiting_report(items: list[dict], states: dict[str, dict]) -> list[tuple[dic
     return out
 
 
-def cmd_waiting(args) -> int:
+def cmd_waiting(args, directory: Path, now: dt.datetime) -> int:
     try:
-        items = json.loads(lazygtd(["list", "--json", "--box", "waiting", "--open"]))
+        try:
+            items = json.loads(lazygtd(["list", "--json", "--box", "waiting", "--open"]))
+        except json.JSONDecodeError as e:
+            raise LazygtdError(f"出力が JSON ではありません: {e}", "lazygtd の連絡待ち") from e
         urls = sorted({u for it in items for u in watched_urls(it)})
         states = pr_states(urls)
         for item, line in waiting_report(items, states):
@@ -471,9 +642,10 @@ def cmd_waiting(args) -> int:
                 lazygtd(["watch-resolve", str(item["id"]), str(item["revision"]), *line["urls"],
                          "--by", "chore-hub-watch"])
             print(json.dumps(line, ensure_ascii=False))
-    except (GhError, LazygtdError, json.JSONDecodeError) as e:
-        print(f"watch.py: {e}", file=sys.stderr)
+    except ReadError as e:
+        report_failure(directory, "waiting", e, now)
         return 2
+    clear_failure(directory, "waiting")
     return 0
 
 
@@ -491,8 +663,9 @@ def cmd_github(args, directory: Path, now: dt.datetime) -> int:
     try:
         events = stamp(github_events(cfg, now), now)
     except GhError as e:
-        print(f"watch.py: {e}", file=sys.stderr)
+        report_failure(directory, "prs", e, now)
         return 2
+    clear_failure(directory, "prs")
     seen = load_seen(directory)
     new = unseen(events, seen or set())
     hidden = [e for e in new if e.get("quiet") or (seen is None and e["kind"] == "comment")]
@@ -518,7 +691,20 @@ def cmd_seen(args, directory: Path, now: dt.datetime, stdin) -> int:
     new = unseen(stamp(events, now), load_seen(directory) or set())
     if not args.dry_run:
         record(directory, new)
+        clear_failure(directory, args.source)
     emit(new)
+    return 0
+
+
+def cmd_failed(args, directory: Path, now: dt.datetime) -> int:
+    """スクリプトの外（Slack の MCP など）で読めなかったことを数え、知らせる回なら「ブロック:」の行を出す。"""
+    error_class = SlackError if args.source == "slack" else ReadError
+    error = error_class(args.message, args.what or "")
+    if not args.what and error_class is ReadError:
+        error.what = args.source
+    count, notify = note_failure(directory, args.source, error.cause, now)
+    for line in error.lines(args.source, count, notify):
+        print(line)
     return 0
 
 
@@ -534,6 +720,10 @@ def main(argv: list[str] | None = None, now: dt.datetime | None = None, stdin=No
     p.add_argument("--dry-run", action="store_true")
     p = sub.add_parser("waiting")
     p.add_argument("--dry-run", action="store_true")
+    p = sub.add_parser("failed")
+    p.add_argument("source")
+    p.add_argument("message")
+    p.add_argument("--what", help="何を読もうとしたか（例: Slack のメンション）")
     args = parser.parse_args(argv)
 
     directory = state_dir()
@@ -550,7 +740,9 @@ def main(argv: list[str] | None = None, now: dt.datetime | None = None, stdin=No
     if args.cmd == "prs":
         return cmd_github(args, directory, now)
     if args.cmd == "waiting":
-        return cmd_waiting(args)
+        return cmd_waiting(args, directory, now)
+    if args.cmd == "failed":
+        return cmd_failed(args, directory, now)
     return cmd_seen(args, directory, now, stdin or sys.stdin)
 
 

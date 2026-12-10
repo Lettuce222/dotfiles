@@ -146,9 +146,11 @@ def fake_search(prs, total=None, limit=1000):
     """gh の代わり。GitHub の検索と同じく、limit 件より後ろは返さない。"""
     calls = []
 
-    def gh(args):
+    def gh(args, what=""):
         if args[:2] == ["api", "user"]:
             return ME + "\n"
+        if args[:2] == ["api", "-i"]:
+            return "HTTP/2.0 200 OK\r\nContent-Type: application/json\r\n\r\n{}"
         fields = dict(a.split("=", 1) for a in args if "=" in a)
         calls.append(fields)
         if "user-review-requested" in fields["q"]:
@@ -301,7 +303,7 @@ class CommandTest(unittest.TestCase):
         ok, _ = fake_search([pr(url=f"u{i}", commits={"nodes": [{"commit": {"statusCheckRollup": {"state": "FAILURE"}}}]})
                              for i in range(30)])
 
-        def gh(args):
+        def gh(args, what=""):
             if "after=20" in args:
                 raise watch.GhError("timeout")
             return ok(args)
@@ -434,6 +436,157 @@ class WaitingTest(unittest.TestCase):
                 redirect_stdout(io.StringIO()):
             self.assertEqual(watch.main(["waiting", "--dry-run"]), 0)
         self.assertEqual([c[0] for c in calls], ["list"])
+
+
+SAML_MESSAGE = (
+    "Resource protected by organization SAML enforcement. Your token's access was revoked. "
+    "Please re-authenticate."
+)
+
+
+def gh_search_ok(nodes=(), count=0):
+    return json.dumps({"data": {"search": {"issueCount": count, "nodes": list(nodes),
+                                           "pageInfo": {"hasNextPage": False, "endCursor": None}}}})
+
+
+class FakeGhTest(unittest.TestCase):
+    """偽の gh（実行ファイル）を AGENT_WATCH_GH に置き、gh の失敗を出力ごと再現する。
+
+    偽の gh は、引数に合う場面（user・sso・search・states）の stdout・stderr・終了コードを返す。
+    """
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = Path(self.tmp.name)
+        self.scenes = {
+            "user": (ME + "\n", "", 0),
+            "sso": ("HTTP/2.0 200 OK\r\nContent-Type: application/json\r\n\r\n{}", "", 0),
+            "search": (gh_search_ok(), "", 0),
+            "states": ('{"data": {}}', "", 0),
+        }
+        fake = self.dir / "gh"
+        fake.write_text(
+            "#!/usr/bin/env python3\n"
+            "import json, sys\n"
+            f"scenes = json.load(open({str(self.dir / 'scenes.json')!r}))\n"
+            "args = sys.argv[1:]\n"
+            "if args[:2] == ['api', 'user']: scene = 'user'\n"
+            "elif args[:2] == ['api', '-i']: scene = 'sso'\n"
+            "elif any(a.startswith('q=') for a in args): scene = 'search'\n"
+            "else: scene = 'states'\n"
+            "out, err, rc = scenes[scene]\n"
+            "sys.stdout.write(out); sys.stderr.write(err); sys.exit(rc)\n"
+        )
+        fake.chmod(0o755)
+        self.env = mock.patch.dict(os.environ, {"AGENT_WATCH_GH": str(fake), "AGENT_WATCH_STATE": str(self.dir / "state")})
+        self.env.start()
+
+    def tearDown(self):
+        self.env.stop()
+        self.tmp.cleanup()
+
+    def run_watch(self, argv, **scenes):
+        self.scenes.update(scenes)
+        (self.dir / "scenes.json").write_text(json.dumps(self.scenes))
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            rc = watch.main(argv, now=NOW)
+        return rc, out.getvalue(), err.getvalue()
+
+    def blocks(self, err):
+        return [line for line in err.splitlines() if line.startswith("ブロック:")]
+
+    def test_saml_failure_of_gh_is_an_auth_block(self):
+        rc, out, err = self.run_watch(["prs"], search=("", f"gh: {SAML_MESSAGE}\n", 1))
+        self.assertEqual((rc, out), (2, ""))
+        self.assertIn("prs: GitHub の検索（レビュー依頼）を読めません（認証切れ、1 回続けて）", err)
+        self.assertIn("SAML enforcement", err)
+        [block] = self.blocks(err)
+        self.assertIn("gh auth login -h github.com -w", block)
+        self.assertIn("SSO", block)
+        self.assertFalse((self.dir / "state" / "seen.txt").exists())
+
+    def test_graphql_errors_with_exit_0_are_not_silent(self):
+        # gh が 0 で終わっても、errors が付いていれば読めなかったとみなす。
+        body = json.dumps({"data": {"search": None}, "errors": [{"type": "FORBIDDEN", "message": SAML_MESSAGE}]})
+        rc, out, err = self.run_watch(["prs"], search=(body, "", 0))
+        self.assertEqual((rc, out), (2, ""))
+        self.assertEqual(len(self.blocks(err)), 1)
+
+    def test_sso_partial_results_are_an_auth_block(self):
+        # SSO が切れた組織の PR は、検索から何も言わずに除かれる。ヘッダーでだけ分かる。
+        head = "HTTP/2.0 200 OK\r\nX-Github-Sso: partial-results; organizations=123\r\n\r\n{}"
+        rc, out, err = self.run_watch(["prs"], sso=(head, "", 0))
+        self.assertEqual((rc, out), (2, ""))
+        self.assertIn("組織の ID: 123", err)
+        self.assertIn("gh auth login -h github.com -w", self.blocks(err)[0])
+
+    def test_same_auth_failure_is_told_once_until_it_recovers(self):
+        failing = {"search": ("", f"gh: {SAML_MESSAGE}\n", 1)}
+        self.assertEqual(len(self.blocks(self.run_watch(["prs"], **failing)[2])), 1)
+        _, _, err = self.run_watch(["prs"], **failing)
+        self.assertIn("2 回続けて", err)
+        self.assertEqual(self.blocks(err), [])
+        rc, _, err = self.run_watch(["prs"], search=(gh_search_ok(), "", 0))
+        self.assertEqual((rc, err), (0, ""))
+        self.assertEqual(len(self.blocks(self.run_watch(["prs"], **failing)[2])), 1)
+
+    def test_other_failures_are_told_on_the_third_time(self):
+        failing = {"search": ("", "gh: connection reset\n", 1)}
+        counts = [len(self.blocks(self.run_watch(["prs"], **failing)[2])) for _ in range(4)]
+        self.assertEqual(counts, [0, 0, 1, 0])
+        _, _, err = self.run_watch(["prs"], **failing)
+        self.assertIn("（失敗、5 回続けて）: gh: connection reset", err)
+
+    def test_a_new_cause_starts_a_new_count(self):
+        self.run_watch(["prs"], search=("", "gh: connection reset\n", 1))
+        self.run_watch(["prs"], search=("", "gh: connection reset\n", 1))
+        _, _, err = self.run_watch(["prs"], search=("", f"gh: {SAML_MESSAGE}\n", 1))
+        self.assertIn("認証切れ、1 回続けて", err)
+        self.assertEqual(len(self.blocks(err)), 1)
+
+    def test_http_401_is_auth(self):
+        _, _, err = self.run_watch(["prs"], user=("", "HTTP 401: Bad credentials (https://api.github.com/user)\n", 1))
+        self.assertIn("GitHub の自分の login を読めません（認証切れ", err)
+
+    def waiting(self, **scenes):
+        items = [waiting_item(1, PR1)]
+        with mock.patch.object(watch, "lazygtd", lambda args: json.dumps(items)):
+            return self.run_watch(["waiting"], **scenes)
+
+    def test_waiting_reports_saml_instead_of_dropping_the_line(self):
+        body = json.dumps({"data": {"p0": None},
+                           "errors": [{"type": "FORBIDDEN", "path": ["p0"], "message": SAML_MESSAGE}]})
+        rc, out, err = self.waiting(states=(body, f"gh: {SAML_MESSAGE}\n", 1))
+        self.assertEqual((rc, out), (2, ""))
+        self.assertIn("waiting: 連絡待ちの PR の状態を読めません（認証切れ", err)
+        self.assertIn("gh auth login -h github.com -w", self.blocks(err)[0])
+
+    def test_waiting_still_skips_a_deleted_pr(self):
+        body = json.dumps({"data": {"p0": {"pullRequest": None}},
+                           "errors": [{"type": "NOT_FOUND", "path": ["p0", "pullRequest"], "message": "gone"}]})
+        rc, out, err = self.waiting(states=(body, "gh: gone\n", 1))
+        self.assertEqual((rc, out, err), (0, "", ""))
+
+    def test_lazygtd_failure_names_the_command(self):
+        def broken(args):
+            raise watch.LazygtdError("database is locked", "lazygtd（list）")
+
+        with mock.patch.object(watch, "lazygtd", broken):
+            rc, _, err = self.run_watch(["waiting"])
+        self.assertEqual(rc, 2)
+        self.assertIn("waiting: lazygtd（list）を読めません（失敗、1 回続けて）: database is locked", err)
+
+    def test_slack_failure_is_counted_and_cleared_by_seen(self):
+        argv = ["failed", "slack", "invalid_auth", "--what", "Slack のメンション"]
+        rc, out, _ = self.run_watch(argv)
+        self.assertEqual(rc, 0)
+        self.assertIn("slack: Slack のメンションを読めません（認証切れ、1 回続けて）: invalid_auth", out)
+        self.assertIn("/mcp", self.blocks(out)[0])
+        self.assertEqual(self.blocks(self.run_watch(argv)[1]), [])
+        with redirect_stdout(io.StringIO()):
+            watch.main(["seen", "slack"], now=NOW, stdin=io.StringIO(""))
+        self.assertEqual(len(self.blocks(self.run_watch(argv)[1])), 1)
 
 
 class SkillFrontmatterTest(unittest.TestCase):
