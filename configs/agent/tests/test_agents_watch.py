@@ -10,6 +10,8 @@ import importlib.util
 import io
 import json
 import os
+import shutil
+import subprocess
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
@@ -587,6 +589,171 @@ class FakeGhTest(unittest.TestCase):
         with redirect_stdout(io.StringIO()):
             watch.main(["seen", "slack"], now=NOW, stdin=io.StringIO(""))
         self.assertEqual(len(self.blocks(self.run_watch(argv)[1])), 1)
+
+
+M1 = "https://x.slack.com/archives/C01/p1796960719046629"
+M2 = "https://x.slack.com/archives/C01/p1796960458107599?thread_ts=1796959275.819869&cid=C01"
+K1 = "slack:C01/1796960719.046629"
+K2 = "slack:C01/1796960458.107599"
+
+
+def item(iid=1, box="next", body="", source=None, links=(), **extra):
+    base = {"id": iid, "revision": 1, "title": f"項目 {iid}", "box_id": box, "done": False, "archived": False,
+            "body": body, "planning": {"source": source, "links": list(links)}}
+    base.update(extra)
+    return base
+
+
+class SlackMessageTest(unittest.TestCase):
+    def test_top_level_permalink(self):
+        m = watch.slack_message(M1)
+        self.assertEqual((m["key"], m["channel"], m["ts"], m["thread_ts"]), (K1, "C01", "1796960719.046629", None))
+
+    def test_reply_in_a_thread_carries_the_parent(self):
+        m = watch.slack_message(M2)
+        self.assertEqual((m["key"], m["thread_ts"]), (K2, "1796959275.819869"))
+
+    def test_other_urls_are_not_messages(self):
+        self.assertIsNone(watch.slack_message("https://x.slack.com/archives/C01"))
+        self.assertIsNone(watch.slack_message("https://github.com/o/r/pull/1"))
+
+    def test_urls_from_source_links_and_markdown_body(self):
+        it = item(body=f"- [1 件目]({M1})\n- [2 件目]({M2})\n", source=M1)
+        self.assertEqual(watch.item_urls(it), [M1, M2])
+
+
+class MentionItemsTest(unittest.TestCase):
+    notified = {K1, K2}
+
+    def ids(self, items, notified=None):
+        return [line["id"] for line in watch.mention_items(items, self.notified if notified is None else notified)]
+
+    def test_item_of_notified_mentions(self):
+        lines = watch.mention_items([item(body=f"[a]({M1}) [b]({M2})")], self.notified)
+        self.assertEqual([m["key"] for m in lines[0]["mentions"]], [K1, K2])
+
+    def test_mention_that_was_not_notified_is_left_alone(self):
+        self.assertEqual(self.ids([item(source=M1)], notified={K2}), [])
+
+    def test_item_with_other_urls_is_left_alone(self):
+        self.assertEqual(self.ids([item(source=M1, body="https://github.com/o/r/pull/1")]), [])
+
+    def test_file_links_do_not_count(self):
+        self.assertEqual(self.ids([item(source=M1, body="下書き: file:///tmp/draft.md")]), [1])
+
+    def test_closed_items_and_other_boxes_are_ignored(self):
+        items = [item(1, source=M1, done=True), item(2, source=M1, archived=True),
+                 item(3, box="projects", source=M1), item(4, box="someday", source=M1),
+                 item(5, box="waiting", source=M1), item(6, box="inbox", source=M1)]
+        self.assertEqual(self.ids(items), [5, 6])
+
+    def test_item_without_urls_is_ignored(self):
+        self.assertEqual(self.ids([item(body="返事する")]), [])
+
+    def test_closed_only_when_every_mention_was_replied(self):
+        lines = watch.mention_items([item(1, source=M1), item(2, body=f"{M1} {M2}")], self.notified)
+        self.assertEqual([line["id"] for line in watch.replied_items(lines, {K1})], [1])
+        self.assertEqual([line["id"] for line in watch.replied_items(lines, {K1, K2})], [1, 2])
+
+
+class RepliedCommandTest(unittest.TestCase):
+    """返信済みのメンションの扱い。lazygtd は差し替えるか、ダミーの DB で動かす。"""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = Path(self.tmp.name)
+        self.env = mock.patch.dict(os.environ, {"AGENT_WATCH_STATE": self.tmp.name})
+        self.env.start()
+
+    def tearDown(self):
+        self.env.stop()
+        self.tmp.cleanup()
+
+    def run_main(self, argv, stdin=""):
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            rc = watch.main(argv, now=NOW, stdin=io.StringIO(stdin))
+        return rc, [json.loads(line) for line in buf.getvalue().splitlines()]
+
+    def notify(self, *urls):
+        lines = "".join(json.dumps({"key": watch.slack_message(u)["key"], "url": u, "title": "t",
+                                    "kind": "mention"}) + "\n" for u in urls)
+        return self.run_main(["seen", "slack"], lines)
+
+    def test_replied_mention_is_recorded_but_not_shown(self):
+        lines = (json.dumps({"key": K1, "url": M1, "title": "t", "kind": "mention", "replied": True}) + "\n"
+                 + json.dumps({"key": K2, "url": M2, "title": "t", "kind": "mention"}) + "\n")
+        rc, out = self.run_main(["seen", "slack"], lines)
+        self.assertEqual((rc, [e["key"] for e in out]), (0, [K2]))
+        self.assertIn(K1, (self.dir / "seen.txt").read_text())
+        self.assertNotIn(K1, (self.dir / "events.jsonl").read_text())
+        # 返信が消えても（replied が付かなくなっても）、また知らせはしない。
+        rc, out = self.run_main(["seen", "slack"], json.dumps({"key": K1, "url": M1, "title": "t"}) + "\n")
+        self.assertEqual(out, [])
+
+    def test_replied_closes_with_the_revision_and_by(self):
+        self.notify(M1)
+        calls = []
+
+        def fake_lazygtd(args):
+            calls.append(args)
+            return json.dumps([item(7, source=M1)]) if args[0] == "list" else "{}"
+
+        with mock.patch.object(watch, "lazygtd", fake_lazygtd):
+            rc, out = self.run_main(["replied"], json.dumps({"key": K1}) + "\n")
+        self.assertEqual(rc, 0)
+        self.assertEqual(out, [{"kind": "replied", "id": 7, "title": "項目 7", "urls": [M1]}])
+        self.assertEqual(calls[-1], ["done", "7", "1", "--by", "chore-hub-watch"])
+
+    def test_conflict_is_left_for_the_next_round(self):
+        self.notify(M1)
+
+        def fake_lazygtd(args):
+            if args[0] == "list":
+                return json.dumps([item(7, source=M1)])
+            raise watch.Conflict("item 7 changed")
+
+        with mock.patch.object(watch, "lazygtd", fake_lazygtd):
+            rc, out = self.run_main(["replied"], json.dumps({"key": K1}) + "\n")
+        self.assertEqual((rc, out), (0, []))
+
+    def test_empty_input_does_not_read_lazygtd(self):
+        with mock.patch.object(watch, "lazygtd", side_effect=AssertionError("読まない")):
+            self.assertEqual(self.run_main(["replied"])[0], 0)
+
+    def test_unreadable_lazygtd_is_exit_2(self):
+        def broken(args):
+            raise watch.LazygtdError("database is locked", "lazygtd（list）")
+
+        err = io.StringIO()
+        with mock.patch.object(watch, "lazygtd", broken), redirect_stderr(err):
+            self.assertEqual(self.run_main(["mentions"])[0], 2)
+        self.assertIn("mentions: lazygtd（list）を読めません", err.getvalue())
+
+    @unittest.skipUnless(shutil.which("lazygtd"), "lazygtd が無い")
+    def test_with_a_dummy_lazygtd_db(self):
+        db = self.dir / "dummy.db"
+
+        def gtd(*args):
+            res = subprocess.run(["lazygtd", "--db", str(db), *args], capture_output=True, text=True, check=True)
+            return json.loads(res.stdout) if res.stdout.strip() else None
+
+        both = gtd("add", "メンション 2 件に返事する", f"- [1 件目]({M1})\n- [2 件目]({M2})\n", "--box", "next")
+        one = gtd("add", "メンションに返事する", "", "--box", "next", "--meta", f"source={M2}")
+        other = gtd("add", "依頼の作業をする", f"{M1}\nhttps://github.com/o/r/pull/1", "--box", "next")
+        self.notify(M1, M2)
+        with mock.patch.dict(os.environ, {"LAZYGTD_DB": str(db)}):
+            rc, out = self.run_main(["mentions"])
+            self.assertEqual(sorted(line["id"] for line in out), sorted([both["id"], one["id"]]))
+            rc, out = self.run_main(["replied", "--dry-run"], json.dumps({"key": K1}) + "\n")
+            self.assertEqual(out, [])
+            rc, out = self.run_main(["replied"], json.dumps({"key": K2}) + "\n")
+            self.assertEqual([line["id"] for line in out], [one["id"]])
+            rc, out = self.run_main(["replied"], json.dumps({"key": K1}) + "\n" + json.dumps({"key": K2}) + "\n")
+            self.assertEqual([line["id"] for line in out], [both["id"]])
+        self.assertTrue(gtd("show", str(both["id"]))["done"])
+        self.assertTrue(gtd("show", str(one["id"]))["done"])
+        self.assertFalse(gtd("show", str(other["id"]))["done"])
 
 
 class SkillFrontmatterTest(unittest.TestCase):

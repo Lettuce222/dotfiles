@@ -29,7 +29,20 @@ Usage:
       何も記録せずに終了コード 2 で終わる（次の回に読み直す）。
   watch.py seen <source> [--dry-run]
       標準入力の JSON Lines（各行に "key" が要る）のうち、まだ知らせていないものだけを出して記録する。
-      Slack のように、スクリプトの外で集めた出来事に使う。
+      Slack のように、スクリプトの外で集めた出来事に使う。"replied": true の行（ユーザーがもう返信したメンション）は、
+      key だけを seen.txt に記録して出さない（あとで返信が消えても、また知らせはしない）。
+  watch.py mentions
+      知らせ済みの Slack のメンション（events.jsonl の source が slack・kind が mention のもの）だけを指す、
+      閉じていない lazygtd の項目（inbox・next・waiting）を、1 件 1 行の JSON で出す。出すのは、項目の source・links・
+      本文の http(s) の URL がすべて Slack のメッセージの permalink で、どれも知らせ済みのメンションのものだけ
+      （ほかの URL が混じる項目は、メンションへの返事より大きい作業かもしれないので扱わない）。
+      {"id", "revision", "title", "mentions": [{"key", "url", "channel", "ts", "thread_ts"}]}。
+      thread_ts は、メンションがスレッドの中なら親の ts、そうでなければ null。lazygtd を読めなければ終了コード 2。
+  watch.py replied [--dry-run]
+      標準入力の JSON Lines（各行に "key": "slack:<channel>/<ts>"）を、ユーザーがもう返信したメンションとして読み、
+      mentions の項目のうち、メンションがすべて返信済みのものを `lazygtd done`（--by chore-hub-watch）で済ませ、
+      {"kind": "replied", "id", "title", "urls"} を出す（--dry-run では済ませない）。revision の食い違い
+      （終了コード 3）で断られた項目は、出さずに飛ばす（次の回に任せる）。
   watch.py waiting [--dry-run]
       lazygtd の連絡待ち（waiting）の項目のうち、watch に PR の URL があるものを読み、1 件 1 行の JSON で出す。
       PR がすべて merge・close 済みの項目は `lazygtd watch-resolve`（--by chore-hub-watch）で次の行動に戻し、
@@ -585,6 +598,10 @@ class LazygtdError(ReadError):
     source = "lazygtd"
 
 
+class Conflict(Exception):
+    """lazygtd が revision の食い違い（終了コード 3）で断った。ユーザーか窓口が同時に書き換えている。"""
+
+
 def lazygtd(args: list[str]) -> str:
     cmd = [os.environ.get("LAZYGTD") or "lazygtd"]
     if os.environ.get("LAZYGTD_DB"):
@@ -594,9 +611,87 @@ def lazygtd(args: list[str]) -> str:
         res = subprocess.run(cmd + args, capture_output=True, text=True, timeout=60)
     except (OSError, subprocess.TimeoutExpired) as e:
         raise LazygtdError(f"lazygtd を実行できません: {e}", what) from e
+    if res.returncode == 3:
+        raise Conflict(res.stderr.strip())
     if res.returncode != 0:
         raise LazygtdError(res.stderr.strip() or f"lazygtd が終了コード {res.returncode} で失敗しました", what)
     return res.stdout
+
+
+SLACK_RE = re.compile(r"https://[A-Za-z0-9.-]+\.slack\.com/archives/([A-Z0-9]+)/p(\d{16})(?:\?([^\s)\]>]*))?")
+URL_RE = re.compile(r"https?://[^\s)\]>\"']+")
+# 返信済みのメンションを閉じてよい箱。プロジェクト・いつかやる・資料は、返事より大きいか、急がないので触らない。
+REPLY_BOXES = ("inbox", "next", "waiting")
+
+
+def slack_message(url: str) -> dict | None:
+    """Slack のメッセージの permalink を {key, url, channel, ts, thread_ts} にする。違えば None。"""
+    m = SLACK_RE.fullmatch(url)
+    if not m:
+        return None
+    channel, digits, query = m.groups()
+    ts = f"{digits[:10]}.{digits[10:]}"
+    thread = (urllib.parse.parse_qs(query or "").get("thread_ts") or [None])[0]
+    return {"key": f"slack:{channel}/{ts}", "url": url, "channel": channel, "ts": ts,
+            "thread_ts": thread if thread and thread != ts else None}
+
+
+def item_urls(item: dict) -> list[str]:
+    """項目の source・links・本文にある http(s) の URL（重ならないように、出てきた順）。"""
+    planning = item.get("planning") or {}
+    texts = [planning.get("source") or "", *(planning.get("links") or []), item.get("body") or ""]
+    urls = []
+    for text in texts:
+        for url in URL_RE.findall(text):
+            url = url.rstrip(".,、。")
+            if url not in urls:
+                urls.append(url)
+    return urls
+
+
+def notified_mentions(directory: Path) -> set[str]:
+    """events.jsonl に残る、知らせ済みの Slack のメンションの key。"""
+    keys = set()
+    try:
+        lines = (directory / "events.jsonl").read_text().splitlines()
+    except OSError:
+        return keys
+    for line in lines:
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(event, dict) and event.get("source") == "slack" and event.get("kind") == "mention":
+            keys.update(event_keys(event))
+    return keys
+
+
+def mention_items(items: list[dict], notified: set[str]) -> list[dict]:
+    """知らせ済みのメンションだけを指す、閉じていない項目。mentions の 1 行の形で返す。"""
+    out = []
+    for item in items:
+        if item.get("box_id") not in REPLY_BOXES or item.get("done") or item.get("archived"):
+            continue
+        urls = item_urls(item)
+        messages = [slack_message(u) for u in urls]
+        if not messages or not all(m and m["key"] in notified for m in messages):
+            continue
+        unique = list({m["key"]: m for m in messages}.values())
+        out.append({"id": item["id"], "revision": item.get("revision"), "title": item.get("title"),
+                    "mentions": unique})
+    return out
+
+
+def replied_items(lines: list[dict], replied: set[str]) -> list[dict]:
+    """メンションがすべて返信済みの項目。"""
+    return [line for line in lines if all(m["key"] in replied for m in line["mentions"])]
+
+
+def open_items() -> list[dict]:
+    try:
+        return json.loads(lazygtd(["list", "--json", "--open"]))
+    except json.JSONDecodeError as e:
+        raise LazygtdError(f"出力が JSON ではありません: {e}", "lazygtd の項目") from e
 
 
 def watched_urls(item: dict) -> list[str]:
@@ -639,13 +734,57 @@ def cmd_waiting(args, directory: Path, now: dt.datetime) -> int:
         states = pr_states(urls)
         for item, line in waiting_report(items, states):
             if line["kind"] == "resolved" and not args.dry_run:
-                lazygtd(["watch-resolve", str(item["id"]), str(item["revision"]), *line["urls"],
-                         "--by", "chore-hub-watch"])
+                try:
+                    lazygtd(["watch-resolve", str(item["id"]), str(item["revision"]), *line["urls"],
+                             "--by", "chore-hub-watch"])
+                except Conflict:
+                    continue
             print(json.dumps(line, ensure_ascii=False))
     except ReadError as e:
         report_failure(directory, "waiting", e, now)
         return 2
     clear_failure(directory, "waiting")
+    return 0
+
+
+def cmd_mentions(args, directory: Path, now: dt.datetime) -> int:
+    try:
+        lines = mention_items(open_items(), notified_mentions(directory))
+    except ReadError as e:
+        report_failure(directory, "mentions", e, now)
+        return 2
+    clear_failure(directory, "mentions")
+    emit(lines)
+    return 0
+
+
+def cmd_replied(args, directory: Path, now: dt.datetime, stdin) -> int:
+    replied = set()
+    for line in stdin:
+        line = line.strip()
+        if not line:
+            continue
+        key = json.loads(line).get("key")
+        if not key:
+            print("watch.py: key の無い行があります", file=sys.stderr)
+            return 2
+        replied.add(key)
+    if not replied:
+        return 0
+    try:
+        lines = replied_items(mention_items(open_items(), notified_mentions(directory)), replied)
+        for line in lines:
+            if not args.dry_run:
+                try:
+                    lazygtd(["done", str(line["id"]), str(line["revision"]), "--by", "chore-hub-watch"])
+                except Conflict:
+                    continue
+            print(json.dumps({"kind": "replied", "id": line["id"], "title": line["title"],
+                              "urls": [m["url"] for m in line["mentions"]]}, ensure_ascii=False))
+    except ReadError as e:
+        report_failure(directory, "replied", e, now)
+        return 2
+    clear_failure(directory, "replied")
     return 0
 
 
@@ -689,10 +828,12 @@ def cmd_seen(args, directory: Path, now: dt.datetime, stdin) -> int:
         event.setdefault("source", args.source)
         events.append(event)
     new = unseen(stamp(events, now), load_seen(directory) or set())
+    replied = [e for e in new if e.get("replied") is True]
+    shown = [e for e in new if e not in replied]
     if not args.dry_run:
-        record(directory, new)
+        record(directory, shown, [k for e in replied for k in event_keys(e)])
         clear_failure(directory, args.source)
-    emit(new)
+    emit(shown)
     return 0
 
 
@@ -720,6 +861,9 @@ def main(argv: list[str] | None = None, now: dt.datetime | None = None, stdin=No
     p.add_argument("--dry-run", action="store_true")
     p = sub.add_parser("waiting")
     p.add_argument("--dry-run", action="store_true")
+    sub.add_parser("mentions")
+    p = sub.add_parser("replied")
+    p.add_argument("--dry-run", action="store_true")
     p = sub.add_parser("failed")
     p.add_argument("source")
     p.add_argument("message")
@@ -741,6 +885,10 @@ def main(argv: list[str] | None = None, now: dt.datetime | None = None, stdin=No
         return cmd_github(args, directory, now)
     if args.cmd == "waiting":
         return cmd_waiting(args, directory, now)
+    if args.cmd == "mentions":
+        return cmd_mentions(args, directory, now)
+    if args.cmd == "replied":
+        return cmd_replied(args, directory, now, stdin or sys.stdin)
     if args.cmd == "failed":
         return cmd_failed(args, directory, now)
     return cmd_seen(args, directory, now, stdin or sys.stdin)
