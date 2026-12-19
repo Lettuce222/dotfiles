@@ -35,3 +35,6 @@ yq = "latest"
 paranoid = true
 minimum_release_age = "7d"
 idiomatic_version_file_enable_tools = ["ruby", "node"]
+
+[settings.self_update]
+auto = true
