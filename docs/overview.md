@@ -267,10 +267,13 @@ AstroNvim v5のテンプレートから作った設定。`~/.config/nvim`へsyml
 | `configs/nvim/lua/community.lua` | AstroCommunityから取り込むもの。tokyonight、言語pack（lua、json、bash、fish、toml、yaml）、auto-save、octo、diffview、render-markdown |
 | `configs/nvim/lua/plugins/astrocore.lua` | 相対行番号、折り返しなし、バッファ移動のキー |
 | `configs/nvim/lua/plugins/astroui.lua` | 背景を透過にする色の上書き |
-| `configs/nvim/lua/plugins/conform.lua` | 保存時の整形（stylua、shfmt、fish_indent、taplo、prettier） |
+| `configs/nvim/lua/plugins/astrolsp.lua` | Gemfile と .rubocop.yml があるプロジェクトで、mise と Bundler を使って RuboCop LSP を起動する |
+| `configs/nvim/rubocop.yml` | プロジェクトの設定を継承し、エディタ用に字下げと演算子の空白の規則を追加する |
+| `configs/nvim/lua/plugins/conform.lua` | 保存時に stylua、shfmt、fish_indent、taplo、prettier、htmlbeautifier（.html.erb）を使い、専用ツールがない場合は LSP で整形する |
+| `configs/nvim/lua/plugins/mason.lua` | Mason で htmlbeautifier をインストールする |
 | `configs/nvim/lua/plugins/lint.lua` | shellcheckとfishのlint |
 | `configs/nvim/lua/plugins/neo-tree.lua`、`configs/nvim/lua/plugins/snacks.lua` | 隠しファイルとgitignore済みのファイルも出す |
-| `configs/nvim/lua/plugins/astrolsp.lua`、`configs/nvim/lua/plugins/mason.lua`、`configs/nvim/lua/plugins/none-ls.lua`、`configs/nvim/lua/plugins/treesitter.lua`、`configs/nvim/lua/plugins/user.lua`、`configs/nvim/lua/polish.lua` | テンプレートのまま。先頭の`if true then return`で無効 |
+| `configs/nvim/lua/plugins/none-ls.lua`、`configs/nvim/lua/plugins/treesitter.lua`、`configs/nvim/lua/plugins/user.lua`、`configs/nvim/lua/polish.lua` | テンプレートのまま。先頭の`if true then return`で無効 |
 | `configs/nvim/lazy-lock.json` | pluginの版の固定 |
 | `configs/nvim/README.md`、`configs/nvim/.luarc.json`、`configs/nvim/.neoconf.json`、`configs/nvim/.stylua.toml`、`configs/nvim/selene.toml`、`configs/nvim/neovim.yml` | テンプレートに付いてきた説明とLuaの開発ツールの設定 |
 

@@ -1,0 +1,14 @@
+# Extra layout rules for editor saves only.
+inherit_from: <%= ENV.fetch("NVIM_RUBOCOP_CONFIG").inspect %>
+
+Layout/IndentationWidth:
+  Enabled: true
+Layout/IndentationConsistency:
+  EnforcedStyle: normal
+  Enabled: true
+Layout/BlockAlignment:
+  Enabled: true
+Layout/DefEndAlignment:
+  Enabled: true
+Layout/SpaceAroundOperators:
+  Enabled: true
