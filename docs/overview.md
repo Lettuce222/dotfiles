@@ -9,7 +9,7 @@ dotfilesに何があり、どこへ置かれ、何をしているかを、全体
 3. [普段の使われ方](#普段の使われ方)
 4. フォルダごとの詳細
    - [リポジトリ直下](#リポジトリ直下)
-   - [`configs/agent/`](#configsagent): Claude CodeとCodexの共通資産・Claude専用hook
+   - [`configs/agent/`](#configsagent): Claude CodeとCodexの共通指示・Claude専用のスキルとhook
    - [`configs/claude/`](#configsclaude): Claude Code本体の設定
    - [`configs/fish/`](#configsfish): シェル
    - [`configs/tmux/`](#configstmux): ターミナルマルチプレクサ
@@ -34,7 +34,7 @@ dotfilesに何があり、どこへ置かれ、何をしているかを、全体
 dotfiles/
 ├── install.sh            セットアップの起点。configs/ を $HOME へ symlink し、ツールを入れる
 ├── configs/              設定の本体。アプリごとに 1 フォルダ
-│   ├── agent/            Claude Code と Codex の指示・skill・窓口
+│   ├── agent/            共通指示・各CLIの窓口・Claude専用のスキルとhook
 │   ├── claude/           Claude Code 本体の settings.json・statusline
 │   ├── fish/             シェル。abbr、関数、orchestrator コマンド
 │   ├── tmux/             tmux.conf と、リンクを開く・PR を開くスクリプト
@@ -75,7 +75,7 @@ dotfiles/
 | `configs/agent/` | `~/.config/dotfiles-agent` | 共通コマンドから参照するsymlink |
 | `configs/agent/cli.local` | `~/.config/dotfiles-agent-cli` | マシンごとのCLI選択ファイルをsymlink |
 | `configs/agent/AGENTS.md` | Claudeは`~/.claude/CLAUDE.md`、Codexは`~/.codex/AGENTS.md`（`CODEX_HOME`で変更可） | ファイルをsymlink |
-| `configs/agent/skills/<name>/` | Claudeは`~/.claude/skills/<name>`、Codexは`~/.agents/skills/<name>` | 選択中のCLI向けにskillごとにsymlink |
+| `configs/agent/skills/<name>/` | `~/.claude/skills/<name>` | Claudeを選んだときだけスキルごとにsymlink |
 | `configs/agent/hooks/*` | `~/.claude/hooks/` | ファイルごとにsymlinkし、実行ビットを付ける |
 | `configs/claude/*.sh` | `~/.claude/` | ファイルごとにsymlink |
 | `configs/claude/settings.json`と`settings.local.json` | `~/.claude/settings.json` | 合成して普通のファイルとして書き出す |
@@ -126,27 +126,23 @@ dotfiles/
 
 ### `configs/agent/`
 
-Claude CodeとCodexに読ませる指示・skill、Claude専用hook。配線と決まりは[`docs/agent-assets.md`](agent-assets.md)。
+Claude CodeとCodexの共通指示、CLIごとの窓口、Claude専用のスキルとhook。配線と決まりは[`docs/agent-assets.md`](agent-assets.md)。
 
 `configs/agent/AGENTS.md`は、どのリポジトリでも毎回読まれる共通の指示。対話シェルはfish、Bash・zshのツールコマンドはPOSIX構文を使う。周りのコードに合わせること、外に出す文面はまず`.md`に下書きしてtextlintを通すこと、会社や案件の文脈をdotfilesに置かないことも書く。
 
 - `configs/agent/select-cli.sh`はマシンのCLI選択を解決する。インストーラーとfishの`agent`が共用する。
 - `configs/agent/codex-orchestrator.md`はCodexを窓口として開くときの初期指示。
+- `configs/agent/scripts/md_to_gdocs.py` はfishの `md-gdocs` から呼ぶ。Markdownの箇条書きをGoogle Docsへの貼り付け用に変換し、pbcopyがなければ標準出力に出す。
 
-#### skill（`configs/agent/skills/`）
+#### Claude Codeのスキル（`configs/agent/skills/`）
 
-必要な作業のときだけ読み込まれる手順書。
+Codexには配置しない。Codexの窓口もこれらのスキルを参照しない。
 
 | skill | いつ使うか | 付属のスクリプト |
 | --- | --- | --- |
 | `configs/agent/skills/agents-orchestrator/` | 窓口が起動時に読む。依頼を自分で作業せずゴール単位でworkerに任せる、仕事の項目をlazygtdのCLIで持つ（話題は項目で答える、ユーザーの番・待ち・資料の書き方、workerと項目の結び）、急ぎでない知らせを項目への返事にためて聞かれたときにまとめて渡す、承認の要る操作、用が済んだworkerを聞かずに`claude rm`で片付けて続きは新しいworkerに項目の資料から始めさせること | `scripts/ensure_orchestrator.py`: backgroundの窓口が動いていなければ、止まった窓口を`--resume`で続けるか新しく起動する（端末の窓口が動いていれば起こさない）。`scripts/lazygtd_events.py`: lazygtdの動き（inboxの新しい項目、ユーザーの返事、workerの決まっていないagentの項目、TUIでの問いの答え）を窓口に知らせる。窓口がbackgroundのBashで`wait`を動かし、出来事が出たら1種類1行で出して終わる。`forward`は「エージェントへ」の発言をworkerへそのまま渡す文と届けたと記録するコマンドを出し、`answer`は問いの答えをDBから読むだけで出し、`record`は窓口で聞いた答えをlazygtdに書く。`scripts/gtd.py`: lazygtdに移す前のhub v2の項目（`~/hub/gtd/items/<id>.md`）を読むだけの口（`json`・`show`） |
 | `configs/agent/skills/agents-worker/` | 窓口が起こしたworkerが読む。ゴールを通しで進め、取り消せる判断は推奨で決めて「決めたこと」にまとめること、報告の形（完了・要判断・送信の確認待ち・ブロック）、AskUserQuestionを使わないこと、署名つきのコミットの決まり（署名を外さず、止まったら報告する）、すぐ片付けられても続けられるよう報告と成果物を`~/hub/workers/<worker名>/report.md`に残すこと | なし |
 | `configs/agent/skills/agents-watch/` | 見張りのworkerが30分ごとに読む。GitHubのレビュー依頼・自分のPRの動き、Slackのメンションを、急ぎかどうかを付けて窓口へ知らせる。返信済みのメンションは知らせず、その項目は済ませる。lazygtdの連絡待ちのPRが閉じていたら、項目を次の行動に戻す | `scripts/watch.py`: `gh api graphql`で読むだけ。知らせ済みの記録。`waiting`はlazygtdの連絡待ちの`watch`のPRを読み、すべて閉じたものを`lazygtd watch-resolve`で戻す。`mentions`・`replied`は返信済みのメンションの項目を`lazygtd done`で済ませる |
-| `configs/agent/skills/commit-push/` | 未コミットの変更を意図ごとにコミットしてpushする | なし |
-| `configs/agent/skills/gh-fix-ci/` | GitHub ActionsのPR checkの失敗を調べて直す | なし |
-| `configs/agent/skills/grill-me/` | 計画や設計を質問で掘り下げる | なし |
-| `configs/agent/skills/pr-review-comment/` | ほかの人のPRに1つのpending reviewで行コメントを付ける | `references/review-guide.md` |
-| `configs/agent/skills/report-writing/` | 上長向けの進捗報告を空雨傘で書く | `scripts/md_to_gdocs.py`: Google Docsへ貼るための変換（fishの`md-gdocs`） |
 
 #### hook（`configs/agent/hooks/`）
 
@@ -235,7 +231,7 @@ Claude Code本体の設定。skillやhookの本体は`configs/agent/`に置く�
 | `configs/fish/functions/td.fish` | 今のフォルダ名でtmux sessionを作って移る |
 | `configs/fish/functions/review-pr.fish` | 自分宛てのレビュー依頼をfzfで選んでcheckout |
 | `configs/fish/functions/create-pr.fish`、`configs/fish/functions/plan-issue.fish` | gooseのrecipe（`~/.goose/recipes/`、dotfilesの外）でPRや計画を作る。古い仕組み |
-| `configs/fish/functions/md-gdocs.fish` | `report-writing`の`md_to_gdocs.py`を呼ぶ |
+| `configs/fish/functions/md-gdocs.fish` | `md_to_gdocs.py`を呼ぶ |
 | `configs/fish/functions/fzf-preview.fish`、`configs/fish/functions/rgopen.fish` | ファイルや行をfzfで探して開く（`rgopen`はemacsで開く） |
 | `configs/fish/functions/ls.fish` | `eza`で表示 |
 | `configs/fish/functions/killport.fish` | ポートを使うプロセスを止める |

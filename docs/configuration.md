@@ -33,8 +33,9 @@ fish では `agent --which` で確認し、`agent` で起動する。CLI 固有�
 `agent` と `orchestrator` から起動できる。追加のリポジトリが必要な場合はそのリポジトリで `agent` を起動する。
 
 Claude を選ぶと Claude の設定とスキルを反映する。Codex を選ぶと
-`${CODEX_HOME:-~/.codex}/AGENTS.md` と `~/.agents/skills/` に共通資産を配置する。
-同名の手持ちの Codex 指示・スキルがあれば、配置先をスキップして表示する。
+`${CODEX_HOME:-~/.codex}/AGENTS.md` に共通指示を配置する。手持ちの指示があればスキップして表示する。
+Codex にはスキルを配置しない。以前の共有スキルのリンクは、選択した CLI にかかわらず
+[スキルのリンクの規約](agent-assets.md#スキルのリンク)に従って外す。
 切り替え後も、以前の CLI の設定・セッションは利用できる。
 
 ## Claude Codeのuser設定

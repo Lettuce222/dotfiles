@@ -7,8 +7,7 @@
 
 案件管理を頼まれたら、lazygtd の CLI（`lazygtd --help`、lazygtd の
 リポジトリの `docs/agent-cli.md`）で項目を読み書きする。書き込みには
-`--by orchestrator` を付ける。項目の形は
-`~/.config/dotfiles-agent/skills/agents-orchestrator/SKILL.md` の「項目の一覧」に従う。
+`--by orchestrator` を付ける。
 前の案件のファイル（窓口ディレクトリの `state/cases/`）は読むだけの保存で、書き換えない。
 
 実行の承認は Codex の設定に従う。外に送る文面や操作の承認を求める際は、

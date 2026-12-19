@@ -1,6 +1,6 @@
 # AI agent assets
 
-Claude Code と Codex の共通の指示とスキルは `configs/agent/` に置く。
+Claude Code と Codex の共通指示は `configs/agent/AGENTS.md` に置く。スキルは CLI ごとに管理する。
 `install.sh` はマシンで選んだ CLI に合わせて配置する。選択方法は [設定ガイド](configuration.md#メインの-coding-agent-cli) を参照。
 
 ## 配置
@@ -8,12 +8,11 @@ Claude Code と Codex の共通の指示とスキルは `configs/agent/` に置�
 | 資産 | Claude Code | Codex |
 | --- | --- | --- |
 | 共通の指示 | `~/.claude/CLAUDE.md` | `${CODEX_HOME:-~/.codex}/AGENTS.md` |
-| スキル | `~/.claude/skills/<name>` | `~/.agents/skills/<name>` |
+| スキル | `~/.claude/skills/<name>` | dotfiles からは配置しない |
 | Claude の hooks | `~/.claude/hooks/` | Claude 専用 |
 
 共通ツールは `~/.config/dotfiles-agent` 経由でどちらからも使える。
-Codex のスキル配置からは、Claude のバックグラウンド worker と hooks を使う
-`agents-orchestrator`、`agents-worker`、`agents-watch` を除く。
+`configs/agent/skills/` は Claude Code 専用。新しいスキルを追加しても Codex には配らない。
 Codex の `orchestrator` は、`codex-orchestrator.md` を渡した Codex を今のターミナルで開く。
 定期見張りや承認用 hooks は下記の Claude 構成の機能。Codex では内蔵のサブエージェントと権限設定を使う。
 「その他」を選んだ CLI は、専用の引数や hooks を付けずに今のターミナルで開く。
@@ -27,17 +26,18 @@ skillは、作業の種類ごとに必要なときだけ読み込まれる。毎
 Claude Codeのauto memoryは`settings.json`の`autoMemoryEnabled: false`で止めている。覚えさせたい振る舞いは、memoryではなくskill、`AGENTS.md`、リポジトリの`CLAUDE.md`に書く。memoryは決まりと食い違っても気づきにくいため。
 
 - `agents-orchestrator`、`agents-worker`、`agents-watch`: 小さな窓口（`orchestrator`）の窓口、worker、見張りのworkerの決まり（下の「小さな窓口（orchestrator）」を参照）
-- `commit-push`: 未コミットの変更を意図ごとにコミットしてpushする
-- `gh-fix-ci`: GitHub ActionsのPR checkの失敗を調べて直す
-- `grill-me`: 計画や設計を質問で掘り下げる
-- `pr-review-comment`: ほかの人のPRに、1つのpending reviewで行コメントを付ける
-- `report-writing`: 上長や関係者に向けた進捗報告・定例の報告資料・報告用の議事録の節を、空雨傘（現状・見立て・ネクストアクション）で書く。付属の`scripts/md_to_gdocs.py`は、Markdownの箇条書きの`- `を`* `に直し（入れ子も、コードブロックと表は変えない）、Google Docsの「Markdownから貼り付け」用にpbcopyでクリップボードに入れる。pbcopyが無ければ標準出力に出す。fishからは`md-gdocs <ファイル>`で呼べる
 
-skillに付けるscriptはskillのディレクトリの中に置く。共通のscriptは`~/.config/dotfiles-agent/skills/<name>/`経由で呼ぶ。テストは`configs/agent/tests/`に置く（`python3 -m unittest configs/agent/tests/test_md_to_gdocs.py`）。
+スキルに付けるスクリプトはスキルのディレクトリに置く。
+fish の `md-gdocs` は独立した `configs/agent/scripts/md_to_gdocs.py` を使う。
+テストは `configs/agent/tests/` に置く。
 
-## なぜ個別symlinkか
+## スキルのリンク
 
-`~/.claude/skills/`と`~/.agents/skills/`には、別の方法で導入したskillが同居する。dotfiles管理対象は個別にlinkする。
+`~/.claude/skills/` にはほかの方法で導入したスキルもあるため、個別にリンクする。
+どの CLI を選んでも、この checkout の同名の原本を指すリンクのうち、
+`~/.agents/skills/` に配置していたものと、`~/.claude/skills/` で原本がなくなったものを外す。
+`~/.agents/skills` 自体がこの checkout のスキル一覧へのリンクなら、そのリンクだけを外す。
+ほかの場所を指すリンクや個別に導入したディレクトリは残す。
 
 `~/.claude/`のhistory、sessions、cacheなどの動的ファイルは管理しない。
 

@@ -291,10 +291,45 @@ class InstallLinksOnlyTest(InstallTestCase):
         self.assertEqual((assets / "cli.local").read_text(), "codex\n")
         self.assertEqual(self.link(".config/dotfiles-agent"), str(assets))
         self.assertEqual(self.link(".codex/AGENTS.md"), str(assets / "AGENTS.md"))
-        self.assertEqual(self.link(".agents/skills/demo"), str(assets / "skills" / "demo"))
-        self.assertFalse((self.home / ".agents/skills/agents-worker").exists())
+        self.assertFalse((self.home / ".agents/skills").exists())
         self.assertFalse((self.home / ".claude").exists())
         self.assertEqual(self.run_install("--links-only", platform="Linux").stdout, "変更なし\n")
+
+    def test_removes_only_old_dotfiles_skill_links_across_both_clis(self):
+        source = self.repo / "configs/agent/skills"
+        claude = self.home / ".claude/skills"
+        codex = self.home / ".agents/skills"
+        for directory in (claude, codex):
+            directory.mkdir(parents=True)
+            (directory / "demo").symlink_to(source / "demo")
+            (directory / "retired").symlink_to(source / "retired")
+            (directory / "mine").symlink_to(self.home / "elsewhere")
+            (directory / "local").mkdir()
+
+        before = self.snapshot()
+        plan = self.run_install("--dry-run", agent="codex")
+        self.assertIn(f"remove {codex}/demo", plan.stdout)
+        self.assertEqual(self.snapshot(), before)
+        self.run_install("--links-only", agent="codex")
+        self.assertFalse((codex / "demo").is_symlink())
+        self.assertEqual(os.readlink(claude / "demo"), str(source / "demo"))
+        for directory in (claude, codex):
+            self.assertFalse((directory / "retired").is_symlink())
+            self.assertEqual(os.readlink(directory / "mine"), str(self.home / "elsewhere"))
+            self.assertTrue((directory / "local").is_dir())
+        self.assertEqual(self.run_install("--links-only", agent="codex").stdout, "変更なし\n")
+        self.run_install("--links-only", agent="claude")
+        self.assertTrue((claude / "agents-worker").is_symlink())
+        self.assertEqual(sorted(p.name for p in codex.iterdir()), ["local", "mine"])
+
+    def test_codex_unlinks_legacy_skills_directory_without_modifying_claude(self):
+        source = self.repo / "configs/agent/skills"
+        codex = self.home / ".agents/skills"
+        codex.parent.mkdir()
+        codex.symlink_to(source)
+        self.run_install("--links-only", agent="claude")
+        self.assertFalse(codex.is_symlink())
+        self.assertTrue((self.home / ".claude/skills/demo").is_dir())
 
     def test_first_interactive_setup_uses_claude_on_enter(self):
         r = self.run_install("--links-only", tty_input="\n")
@@ -414,7 +449,8 @@ class InstallLinksOnlyTest(InstallTestCase):
         self.run_install("--links-only")
         self.assertFalse(hooks.is_symlink())
         self.assertTrue((hooks / "guard.py").is_file())
-        backups = list(hooks.parent.glob("hooks.bak.*/link"))
+        # Python 3.9 の glob は末尾が固定名のときにリンク切れを除外する。
+        backups = [directory / "link" for directory in hooks.parent.glob("hooks.bak.*")]
         self.assertEqual(len(backups), 1)
         self.assertEqual(os.readlink(backups[0]), "/nix/store/gone/.claude/hooks")
 

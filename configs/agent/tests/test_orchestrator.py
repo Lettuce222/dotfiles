@@ -465,6 +465,7 @@ class LaunchTest(unittest.TestCase):
         self.assertEqual(out[0], "codex")
         prompt = (ROOT / "configs/agent/codex-orchestrator.md").read_text(encoding="utf-8").rstrip("\n")
         self.assertEqual("\n".join(out[1:]), prompt)
+        self.assertNotIn("agents-orchestrator", prompt)
 
     def test_custom_cli_launches_as_is(self):
         self.assertEqual(self.launch("aider"), ["aider"])

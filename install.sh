@@ -203,8 +203,7 @@ create_claude_symlinks() {
     ensure_dir "$HOME/.claude"
 
     # Claude-specific files only (statusline.sh, ...).
-    # Shared assets (CLAUDE.md / skills / hooks) live in configs/agent and are
-    # linked by create_shared_agent_symlinks.
+    # link_claude_assets handles CLAUDE.md, Claude skills and hooks.
     # settings*.json are merged into a real file by generate_claude_settings.
     for file in "$claude_config_dir"/*; do
         if [ -f "$file" ]; then
@@ -459,9 +458,9 @@ $(summarize_settings_diff "$dest" "$new")"
     fi
 }
 
-place_agent_link() {
-    # Codex may already have user instructions and individually installed skills.
-    if [ "$agent_provider" = codex ] && { [ -e "$2" ] || [ -L "$2" ]; }; then
+link_codex_instructions() {
+    # Codex may already have user instructions.
+    if [ -e "$2" ] || [ -L "$2" ]; then
         [ -L "$2" ] && [ "$(readlink "$2")" = "$1" ] && return 0
         if [ "$LINKS_ONLY" -eq 1 ]; then
             record_skip "$2 already exists; left it in place"
@@ -473,7 +472,32 @@ place_agent_link() {
     place_link "$1" "$2"
 }
 
-link_agent_skills() {
+remove_old_skill_links() {
+    # Earlier versions linked individual skills into both CLIs. Only remove
+    # links created from this checkout, even when their targets are gone.
+    for skills_home in "$HOME/.agents/skills" "$HOME/.claude/skills"; do
+        if [ -L "$skills_home" ]; then
+            if [ "$skills_home" = "$HOME/.agents/skills" ] && [ "$(readlink "$skills_home")" = "$agent_dir/skills" ]; then
+                record_change "remove $skills_home"
+                run_change rm -f "$skills_home"
+            fi
+            continue
+        fi
+        [ -d "$skills_home" ] || continue
+        for skill_link in "$skills_home"/*; do
+            [ -L "$skill_link" ] || continue
+            skill_source="$agent_dir/skills/${skill_link##*/}"
+            [ "$(readlink "$skill_link")" = "$skill_source" ] || continue
+            if [ "$skills_home" = "$HOME/.claude/skills" ] && [ -d "$skill_source" ]; then
+                continue
+            fi
+            record_change "remove $skill_link"
+            run_change rm -f "$skill_link"
+        done
+    done
+}
+
+link_claude_skills() {
     skills_dest=$1
     [ -d "$agent_dir/skills" ] || return 0
     ensure_dir "$skills_dest" || return 1
@@ -484,11 +508,7 @@ link_agent_skills() {
     for skill_dir in "$agent_dir/skills"/*; do
         [ -d "$skill_dir" ] || continue
         skill_name=$(basename "$skill_dir")
-        # These skills use claude --bg, claude agents and Claude-specific hooks.
-        case "$agent_provider:$skill_name" in
-            codex:agents-orchestrator|codex:agents-worker|codex:agents-watch) continue ;;
-        esac
-        place_agent_link "$skill_dir" "$skills_dest/$skill_name"
+        place_link "$skill_dir" "$skills_dest/$skill_name"
     done
 }
 
@@ -514,7 +534,7 @@ link_claude_assets() {
     home_dir="$HOME/.claude"
     ensure_dir "$home_dir" || return 1
     [ ! -f "$agent_dir/AGENTS.md" ] || place_link "$agent_dir/AGENTS.md" "$home_dir/CLAUDE.md"
-    link_agent_skills "$home_dir/skills"
+    link_claude_skills "$home_dir/skills"
     # Hooks: shell scripts (tmux window title, etc.).
     # NOTE: this only places the scripts. Wiring them up is done in
     # configs/claude/settings.json.
@@ -604,6 +624,7 @@ choose_agent() {
 setup_agent() {
     agent_dir="$script_dir/configs/agent"
     place_link "$agent_dir" "$HOME/.config/dotfiles-agent"
+    remove_old_skill_links
     case "$agent_provider" in
         claude)
             create_claude_symlinks
@@ -617,9 +638,8 @@ setup_agent() {
         codex)
             codex_home=${CODEX_HOME:-"$HOME/.codex"}
             if ensure_dir "$codex_home"; then
-                place_agent_link "$agent_dir/AGENTS.md" "$codex_home/AGENTS.md"
+                link_codex_instructions "$agent_dir/AGENTS.md" "$codex_home/AGENTS.md"
             fi
-            link_agent_skills "$HOME/.agents/skills"
             ;;
     esac
 }

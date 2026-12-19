@@ -1,4 +1,4 @@
-"""report-writing スキルの md_to_gdocs.py のテスト。
+"""md-gdocs が使う md_to_gdocs.py のテスト。
 
 実行: python3 -m unittest configs/agent/tests/test_md_to_gdocs.py
 
@@ -11,7 +11,7 @@ import sys
 import unittest
 from pathlib import Path
 
-SCRIPT = Path(__file__).resolve().parents[1] / "skills" / "report-writing" / "scripts" / "md_to_gdocs.py"
+SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "md_to_gdocs.py"
 
 spec = importlib.util.spec_from_file_location("md_to_gdocs", SCRIPT)
 md_to_gdocs = importlib.util.module_from_spec(spec)
