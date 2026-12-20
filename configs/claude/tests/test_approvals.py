@@ -1,7 +1,7 @@
 """窓口の承認の記録（approvals.py）と、それを使う hook（external-post-guard.py、
 approval-gate.py）のテスト。
 
-実行: python3 -m unittest configs/agent/tests/test_approvals.py
+実行: python3 -m unittest configs/claude/tests/test_approvals.py
 
 hook と approvals.py をサブプロセスで呼ぶ。`claude agents --json` は PATH に置いた
 偽の claude が返す。approvals.py add は CLAUDE_CODE_SESSION_ID で呼んだセッションを見る。
@@ -578,14 +578,14 @@ class ApprovalTest(unittest.TestCase):
             "~/.claude/hooks/lazygtd-approval.py < q.json",
             "python3 ~/.claude/hooks/lazygtd-approval.py",
             "cat q.json | env X=1 /Users/x/.claude/hooks/lazygtd-approval.py",
-            "echo ok && python3 -I configs/agent/hooks/lazygtd-approval.py",
+            "echo ok && python3 -I configs/claude/hooks/lazygtd-approval.py",
         ):
             for session in (ORCH, WORKER, INTERACTIVE):
                 self.assertEqual(self.decision(self.gate("pre", {"command": cmd}, session=session)), "deny", (cmd, session))
         for cmd in (
-            "git add configs/agent/hooks/lazygtd-approval.py",
-            "python3 -m unittest configs/agent/tests/test_lazygtd_approval.py",
-            "sed -n 1,20p configs/agent/hooks/lazygtd-approval.py",
+            "git add configs/claude/hooks/lazygtd-approval.py",
+            "python3 -m unittest configs/claude/tests/test_lazygtd_approval.py",
+            "sed -n 1,20p configs/claude/hooks/lazygtd-approval.py",
         ):
             self.assertEqual(self.gate("pre", {"command": cmd}, session=WORKER).stdout.strip(), "", cmd)
 

@@ -180,10 +180,10 @@ create_symlinks() {
         if [ -d "$dir" ]; then
             dirname=$(basename "$dir")
             # Skip dirs handled separately:
-            #   claude/agent -> selected agent, hammerspoon -> ~/.hammerspoon
-            if [ "$dirname" = "claude" ] || [ "$dirname" = "agent" ] || [ "$dirname" = "hammerspoon" ]; then
-                continue
-            fi
+            #   claude/codex/agent -> selected agent, hammerspoon -> ~/.hammerspoon
+            case "$dirname" in
+                agent|claude|codex|hammerspoon) continue ;;
+            esac
             source_path="$script_dir/configs/$dirname"
             target_path="$HOME/.config/$dirname"
 
@@ -202,8 +202,7 @@ create_claude_symlinks() {
 
     ensure_dir "$HOME/.claude"
 
-    # Claude-specific files only (statusline.sh, ...).
-    # link_claude_assets handles CLAUDE.md, Claude skills and hooks.
+    # Includes CLAUDE.md. link_claude_assets handles skills and hooks.
     # settings*.json are merged into a real file by generate_claude_settings.
     for file in "$claude_config_dir"/*; do
         if [ -f "$file" ]; then
@@ -460,6 +459,14 @@ $(summarize_settings_diff "$dest" "$new")"
 
 link_codex_instructions() {
     # Codex may already have user instructions.
+    if [ -L "$2" ] && [ "$(readlink "$2")" = "$agent_dir/AGENTS.md" ]; then
+        place_link "$1" "$2"
+        return
+    fi
+    if [ "$agent_provider" != codex ]; then
+        return 0
+    fi
+    ensure_dir "$codex_home" || return 1
     if [ -e "$2" ] || [ -L "$2" ]; then
         [ -L "$2" ] && [ "$(readlink "$2")" = "$1" ] && return 0
         if [ "$LINKS_ONLY" -eq 1 ]; then
@@ -472,40 +479,64 @@ link_codex_instructions() {
     place_link "$1" "$2"
 }
 
-remove_old_skill_links() {
-    # Earlier versions linked individual skills into both CLIs. Only remove
-    # links created from this checkout, even when their targets are gone.
-    for skills_home in "$HOME/.agents/skills" "$HOME/.claude/skills"; do
-        if [ -L "$skills_home" ]; then
-            if [ "$skills_home" = "$HOME/.agents/skills" ] && [ "$(readlink "$skills_home")" = "$agent_dir/skills" ]; then
-                record_change "remove $skills_home"
-                run_change rm -f "$skills_home"
+# Preserve both CLIs across the split, even if only one is selected today.
+# Migrate only exact links into this checkout, never follow a directory link.
+migrate_agent_links() {
+    codex_skills="$HOME/.agents/skills"
+    if [ -L "$codex_skills" ]; then
+        if [ "$(readlink "$codex_skills")" = "$agent_dir/skills" ]; then
+            record_change "remove $codex_skills"
+            run_change rm -f "$codex_skills"
+        fi
+    else
+        for old_link in "$codex_skills"/*; do
+            [ -L "$old_link" ] || continue
+            [ "$(readlink "$old_link")" = "$agent_dir/skills/${old_link##*/}" ] || continue
+            record_change "remove $old_link"
+            run_change rm -f "$old_link"
+        done
+    fi
+
+    old_link="$HOME/.claude/CLAUDE.md"
+    if [ "$agent_provider" != claude ] && [ -L "$old_link" ] && [ "$(readlink "$old_link")" = "$agent_dir/AGENTS.md" ]; then
+        place_link "$claude_dir/CLAUDE.md" "$old_link"
+    fi
+    for kind in skills hooks; do
+        destination="$HOME/.claude/$kind"
+        if [ -L "$destination" ]; then
+            if [ "$(readlink "$destination")" = "$agent_dir/$kind" ]; then
+                place_link "$claude_dir/$kind" "$destination"
             fi
             continue
         fi
-        [ -d "$skills_home" ] || continue
-        for skill_link in "$skills_home"/*; do
-            [ -L "$skill_link" ] || continue
-            skill_source="$agent_dir/skills/${skill_link##*/}"
-            [ "$(readlink "$skill_link")" = "$skill_source" ] || continue
-            if [ "$skills_home" = "$HOME/.claude/skills" ] && [ -d "$skill_source" ]; then
-                continue
+        for old_link in "$destination"/*; do
+            [ -L "$old_link" ] || continue
+            relative="$kind/${old_link##*/}"
+            target=$(readlink "$old_link")
+            case "$target" in
+                "$agent_dir/$relative"|"$claude_dir/$relative") ;;
+                *) continue ;;
+            esac
+            if [ "$kind" = skills ] && [ ! -e "$claude_dir/$relative" ]; then
+                record_change "remove $old_link"
+                run_change rm -f "$old_link"
+            elif [ "$agent_provider" != claude ] && [ "$target" = "$agent_dir/$relative" ] && [ -e "$claude_dir/$relative" ]; then
+                # The regular Claude install already places these links.
+                place_link "$claude_dir/$relative" "$old_link"
             fi
-            record_change "remove $skill_link"
-            run_change rm -f "$skill_link"
         done
     done
 }
 
 link_claude_skills() {
     skills_dest=$1
-    [ -d "$agent_dir/skills" ] || return 0
+    [ -d "$claude_dir/skills" ] || return 0
     ensure_dir "$skills_dest" || return 1
     resolved_target=$(cd "$skills_dest" 2>/dev/null && pwd -P)
-    resolved_source=$(cd "$agent_dir/skills" && pwd -P)
+    resolved_source=$(cd "$claude_dir/skills" && pwd -P)
     [ "$resolved_target" = "$resolved_source" ] && return 0
 
-    for skill_dir in "$agent_dir/skills"/*; do
+    for skill_dir in "$claude_dir/skills"/*; do
         [ -d "$skill_dir" ] || continue
         skill_name=$(basename "$skill_dir")
         place_link "$skill_dir" "$skills_dest/$skill_name"
@@ -533,17 +564,16 @@ prepare_claude_hooks() {
 link_claude_assets() {
     home_dir="$HOME/.claude"
     ensure_dir "$home_dir" || return 1
-    [ ! -f "$agent_dir/AGENTS.md" ] || place_link "$agent_dir/AGENTS.md" "$home_dir/CLAUDE.md"
     link_claude_skills "$home_dir/skills"
     # Hooks: shell scripts (tmux window title, etc.).
     # NOTE: this only places the scripts. Wiring them up is done in
     # configs/claude/settings.json.
-    if [ -d "$agent_dir/hooks" ]; then
+    if [ -d "$claude_dir/hooks" ]; then
         prepare_claude_hooks "$home_dir/hooks" || return 1
         resolved_target=$(cd "$home_dir/hooks" 2>/dev/null && pwd -P)
-        resolved_source=$(cd "$agent_dir/hooks" 2>/dev/null && pwd -P)
+        resolved_source=$(cd "$claude_dir/hooks" 2>/dev/null && pwd -P)
         if [ "$resolved_target" != "$resolved_source" ]; then
-            for hook in "$agent_dir/hooks"/*; do
+            for hook in "$claude_dir/hooks"/*; do
                 if [ -f "$hook" ]; then
                     filename=$(basename "$hook")
                     place_link "$hook" "$home_dir/hooks/$filename"
@@ -624,24 +654,17 @@ choose_agent() {
 setup_agent() {
     agent_dir="$script_dir/configs/agent"
     place_link "$agent_dir" "$HOME/.config/dotfiles-agent"
-    remove_old_skill_links
-    case "$agent_provider" in
-        claude)
-            create_claude_symlinks
-            if ! generate_claude_settings; then
-                if [ "$LINKS_ONLY" -eq 1 ]; then
-                    record_skip "could not generate ~/.claude/settings.json (see the message above)"
-                fi
-            fi
-            link_claude_assets
-            ;;
-        codex)
-            codex_home=${CODEX_HOME:-"$HOME/.codex"}
-            if ensure_dir "$codex_home"; then
-                link_codex_instructions "$agent_dir/AGENTS.md" "$codex_home/AGENTS.md"
-            fi
-            ;;
-    esac
+    claude_dir="$script_dir/configs/claude"
+    codex_home=${CODEX_HOME:-"$HOME/.codex"}
+    migrate_agent_links
+    link_codex_instructions "$script_dir/configs/codex/AGENTS.md" "$codex_home/AGENTS.md"
+    if [ "$agent_provider" = claude ]; then
+        create_claude_symlinks
+        if ! generate_claude_settings && [ "$LINKS_ONLY" -eq 1 ]; then
+            record_skip "could not generate ~/.claude/settings.json (see the message above)"
+        fi
+        link_claude_assets
+    fi
 }
 
 create_hammerspoon_symlinks() {
@@ -756,7 +779,7 @@ fish -c '
     end
 
     function install_textlint
-        # Packages for the agent textlint hook (configs/agent/hooks/textlint-markdown.sh)
+        # Packages for the agent textlint hook (configs/claude/hooks/textlint-markdown.sh)
         echo "Installing textlint packages..."
         # npm ci --prefix misreads the lockfile, so run it inside the directory.
         # Skip the audit and funding notices: the remaining advisories wait on

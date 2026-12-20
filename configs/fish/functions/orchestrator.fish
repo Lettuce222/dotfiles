@@ -4,7 +4,6 @@ function orchestrator --description '窓口を開く。Claude なら background 
     # orchestrator --terminal  Claude の窓口を、前のように今のターミナルで開く（background の窓口が無いときだけ）
     set -l provider (agent --which)
     or return
-    set -l assets ~/.config/dotfiles-agent
     set -l name orchestrator
     set -l dir "$AGENT_ORCHESTRATOR_HOME"
     test -n "$dir"; or set dir "$HOME/hub"
@@ -21,7 +20,7 @@ function orchestrator --description '窓口を開く。Claude なら background 
     set -l launch
     switch $provider
         case claude
-            set -l ensure "$assets/skills/agents-orchestrator/scripts/ensure_orchestrator.py"
+            set -l ensure ~/.claude/skills/agents-orchestrator/scripts/ensure_orchestrator.py
             if test $terminal -eq 0
                 # background の窓口は、閉じても lazygtd の知らせ・worker の報告を受けて動き続ける。
                 # attach は ← で agent view へ、Ctrl+Z でシェルへ戻る（窓口は動いたまま）。
@@ -38,7 +37,9 @@ function orchestrator --description '窓口を開く。Claude なら background 
             # worker とメッセージを送り合うので permission mode を auto で揃える。
             set launch claude -n $name --permission-mode auto /agents-orchestrator
         case codex
-            set -l prompt (string collect < "$assets/codex-orchestrator.md")
+            set -l configs (dirname (realpath ~/.config/dotfiles-agent))
+            or return
+            set -l prompt (string collect < "$configs/codex/orchestrator.md")
             or return
             set launch codex $prompt
         case '*'

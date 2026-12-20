@@ -1,6 +1,6 @@
 """external-post-guard.py のテスト。
 
-実行: python3 -m unittest configs/agent/tests/test_external_post_guard.py
+実行: python3 -m unittest configs/claude/tests/test_external_post_guard.py
 
 hook をサブプロセスで呼ぶ。
 """

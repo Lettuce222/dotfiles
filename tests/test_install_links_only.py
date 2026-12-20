@@ -41,12 +41,15 @@ class InstallTestCase(unittest.TestCase):
         (configs / "claude").mkdir()
         (configs / "claude" / "statusline.sh").write_text("#!/bin/sh\n")
         (configs / "claude" / "settings.json").write_text(json.dumps({"hooks": {"Stop": [{"command": "a"}]}}))
-        (configs / "agent" / "skills" / "demo").mkdir(parents=True)
-        (configs / "agent" / "skills" / "agents-worker").mkdir()
-        (configs / "agent" / "AGENTS.md").write_text("# agents\n")
+        (configs / "claude" / "skills" / "demo").mkdir(parents=True)
+        (configs / "claude" / "skills" / "agents-worker").mkdir()
+        (configs / "claude" / "CLAUDE.md").write_text("# Claude\n")
+        (configs / "codex").mkdir()
+        (configs / "codex" / "AGENTS.md").write_text("# Codex\n")
+        (configs / "agent").mkdir()
         shutil.copy(INSTALL_SH.parent / "configs" / "agent" / "select-cli.sh", configs / "agent")
-        (configs / "agent" / "hooks").mkdir()
-        (configs / "agent" / "hooks" / "guard.py").write_text("print()\n")
+        (configs / "claude" / "hooks").mkdir()
+        (configs / "claude" / "hooks" / "guard.py").write_text("print()\n")
         (configs / "hammerspoon").mkdir()
         shutil.copy(INSTALL_SH, repo / "install.sh")
 
@@ -124,13 +127,14 @@ class InstallLinksOnlyTest(InstallTestCase):
         self.assertEqual(self.link(".config/bar"), str(configs / "bar"))
         self.assertFalse((self.home / ".config" / "claude").exists())
         self.assertFalse((self.home / ".config" / "agent").exists())
+        self.assertFalse((self.home / ".config" / "codex").exists())
         self.assertEqual(self.link(".claude/statusline.sh"), str(configs / "claude" / "statusline.sh"))
         self.assertFalse((self.home / ".claude" / "settings.json").is_symlink())
-        self.assertEqual(self.link(".claude/CLAUDE.md"), str(configs / "agent" / "AGENTS.md"))
-        self.assertEqual(self.link(".claude/skills/demo"), str(configs / "agent" / "skills" / "demo"))
-        self.assertEqual(self.link(".claude/hooks/guard.py"), str(configs / "agent" / "hooks" / "guard.py"))
+        self.assertEqual(self.link(".claude/CLAUDE.md"), str(configs / "claude" / "CLAUDE.md"))
+        self.assertEqual(self.link(".claude/skills/demo"), str(configs / "claude" / "skills" / "demo"))
+        self.assertEqual(self.link(".claude/hooks/guard.py"), str(configs / "claude" / "hooks" / "guard.py"))
         self.assertEqual(self.link(".hammerspoon"), str(configs / "hammerspoon"))
-        self.assertTrue(os.access(configs / "agent" / "hooks" / "guard.py", os.X_OK))
+        self.assertTrue(os.access(configs / "claude" / "hooks" / "guard.py", os.X_OK))
 
         settings = json.loads((self.home / ".claude" / "settings.json").read_text())
         self.assertEqual(settings, {"hooks": {"Stop": [{"command": "a"}]}})
@@ -290,7 +294,7 @@ class InstallLinksOnlyTest(InstallTestCase):
         self.assertEqual(self.link(".config/dotfiles-agent-cli"), str(assets / "cli.local"))
         self.assertEqual((assets / "cli.local").read_text(), "codex\n")
         self.assertEqual(self.link(".config/dotfiles-agent"), str(assets))
-        self.assertEqual(self.link(".codex/AGENTS.md"), str(assets / "AGENTS.md"))
+        self.assertEqual(self.link(".codex/AGENTS.md"), str(self.repo / "configs/codex/AGENTS.md"))
         self.assertFalse((self.home / ".agents/skills").exists())
         self.assertFalse((self.home / ".claude").exists())
         self.assertEqual(self.run_install("--links-only", platform="Linux").stdout, "変更なし\n")
@@ -312,7 +316,7 @@ class InstallLinksOnlyTest(InstallTestCase):
         self.assertEqual(self.snapshot(), before)
         self.run_install("--links-only", agent="codex")
         self.assertFalse((codex / "demo").is_symlink())
-        self.assertEqual(os.readlink(claude / "demo"), str(source / "demo"))
+        self.assertEqual(os.readlink(claude / "demo"), str(self.repo / "configs/claude/skills/demo"))
         for directory in (claude, codex):
             self.assertFalse((directory / "retired").is_symlink())
             self.assertEqual(os.readlink(directory / "mine"), str(self.home / "elsewhere"))
@@ -321,6 +325,38 @@ class InstallLinksOnlyTest(InstallTestCase):
         self.run_install("--links-only", agent="claude")
         self.assertTrue((claude / "agents-worker").is_symlink())
         self.assertEqual(sorted(p.name for p in codex.iterdir()), ["local", "mine"])
+
+    def test_codex_selection_migrates_existing_claude_links_only(self):
+        configs = self.repo / "configs"
+        claude = self.home / ".claude"
+        (claude / "hooks").mkdir(parents=True)
+        (claude / "CLAUDE.md").symlink_to(configs / "agent/AGENTS.md")
+        (claude / "hooks/guard.py").symlink_to(configs / "agent/hooks/guard.py")
+        (claude / "hooks/mine").symlink_to(self.home / "my-hook")
+        self.run_install("--links-only", agent="codex")
+        self.assertEqual(self.link(".claude/CLAUDE.md"), str(configs / "claude/CLAUDE.md"))
+        self.assertEqual(self.link(".claude/hooks/guard.py"), str(configs / "claude/hooks/guard.py"))
+        self.assertEqual(self.link(".claude/hooks/mine"), str(self.home / "my-hook"))
+        self.assertFalse((claude / "settings.json").exists())
+        self.assertFalse((claude / "skills").exists())
+
+    def test_both_choices_migrate_shared_instructions_to_independent_files(self):
+        configs = self.repo / "configs"
+        profile = self.home / "custom-codex"
+        profile.mkdir()
+        claude = self.home / ".claude"
+        claude.mkdir()
+        for provider in ("claude", "codex"):
+            with self.subTest(provider=provider):
+                for dest in (profile / "AGENTS.md", claude / "CLAUDE.md"):
+                    dest.unlink(missing_ok=True)
+                    dest.symlink_to(configs / "agent/AGENTS.md")
+                self.run_install("--links-only", agent=provider, codex_home=profile)
+                self.assertEqual((profile / "AGENTS.md").read_text(), "# Codex\n")
+                self.assertEqual((claude / "CLAUDE.md").read_text(), "# Claude\n")
+                self.assertFalse((self.home / ".codex").exists())
+                self.assertEqual(self.run_install("--links-only", agent=provider, codex_home=profile).stdout,
+                                 "変更なし\n")
 
     def test_codex_unlinks_legacy_skills_directory_without_modifying_claude(self):
         source = self.repo / "configs/agent/skills"
@@ -555,7 +591,7 @@ class RepositoryLayoutTest(unittest.TestCase):
         # install.sh chmod +x every hook; a 100644 hook leaves a mode change in the checkout.
         root = INSTALL_SH.parent
         r = subprocess.run(
-            ["git", "-C", str(root), "ls-files", "-s", "--", "configs/agent/hooks"],
+            ["git", "-C", str(root), "ls-files", "-s", "--", "configs/claude/hooks"],
             capture_output=True, text=True, check=True,
         )
         modes = {line.split("\t")[1]: line.split()[0] for line in r.stdout.splitlines()}

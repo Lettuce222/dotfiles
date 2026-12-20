@@ -1,6 +1,6 @@
 """gh-wrapper-env.py のテスト。
 
-実行: python3 -m unittest configs/agent/tests/test_gh_wrapper_env.py
+実行: python3 -m unittest configs/claude/tests/test_gh_wrapper_env.py
 
 hook をサブプロセスで呼ぶ。fish は PATH に置いた偽物を使い、本物の設定は読まない。
 """

@@ -1,6 +1,6 @@
 """agents-orchestrator の lazygtd_events.py のテスト。
 
-実行: python3 -m unittest configs/agent/tests/test_lazygtd_events.py
+実行: python3 -m unittest configs/claude/tests/test_lazygtd_events.py
 
 知らせの判定は、作りものの lazygtd（runner の差し替え）と作りものの DB で確かめる。lazygtd が
 PATH にあれば、一時の DB で本物の CLI を通しても確かめる。

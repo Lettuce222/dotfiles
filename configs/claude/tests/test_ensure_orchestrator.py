@@ -1,6 +1,6 @@
 """ensure_orchestrator.py（background の窓口が無ければ起こす）のテスト。
 
-実行: python3 -m unittest configs/agent/tests/test_ensure_orchestrator.py
+実行: python3 -m unittest configs/claude/tests/test_ensure_orchestrator.py
 """
 
 import importlib.util
@@ -12,7 +12,7 @@ from pathlib import Path
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[3]
-SCRIPT = ROOT / "configs/agent/skills/agents-orchestrator/scripts/ensure_orchestrator.py"
+SCRIPT = ROOT / "configs/claude/skills/agents-orchestrator/scripts/ensure_orchestrator.py"
 spec = importlib.util.spec_from_file_location("ensure_orchestrator", SCRIPT)
 ensure_orchestrator = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(ensure_orchestrator)

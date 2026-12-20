@@ -1,6 +1,6 @@
 """agent-ui-guard.py のテスト。
 
-実行: python3 -m unittest configs/agent/tests/test_agent_ui_guard.py
+実行: python3 -m unittest configs/claude/tests/test_agent_ui_guard.py
 
 hook をサブプロセスで呼ぶだけで、orca・osascript・tmux は動かさない。承認の記録は
 一時フォルダーに置き、`claude agents --json` は PATH に置いた偽の claude が返す。

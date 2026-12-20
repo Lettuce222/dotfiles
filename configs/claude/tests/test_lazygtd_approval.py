@@ -1,6 +1,6 @@
 """lazygtd の TUI が承認のときに呼ぶ hook（lazygtd-approval.py）のテスト。
 
-実行: python3 -m unittest configs/agent/tests/test_lazygtd_approval.py
+実行: python3 -m unittest configs/claude/tests/test_lazygtd_approval.py
 
 プロセスの親子は偽の読み取り（pid → (親の pid, 実行ファイル, 引数)）で作る。記録は一時フォルダに書く。
 """

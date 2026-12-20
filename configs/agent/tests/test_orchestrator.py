@@ -16,7 +16,7 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
-SKILLS = ROOT / "configs" / "agent" / "skills"
+SKILLS = ROOT / "configs" / "claude" / "skills"
 WORKER = SKILLS / "agents-worker" / "SKILL.md"
 ORCH = SKILLS / "agents-orchestrator" / "SKILL.md"
 FISH_FN = ROOT / "configs" / "fish" / "functions" / "orchestrator.fish"
@@ -276,9 +276,8 @@ class LaunchTest(unittest.TestCase):
     def launch(self, provider, args=""):
         with tempfile.TemporaryDirectory() as home:
             assets = Path(home) / ".config/dotfiles-agent"
-            assets.mkdir(parents=True)
-            for filename in ("select-cli.sh", "codex-orchestrator.md"):
-                shutil.copy(ROOT / "configs/agent" / filename, assets)
+            assets.parent.mkdir(parents=True)
+            assets.symlink_to(ROOT / "configs/agent")
             # agent-env.fish は窓口のディレクトリに移ってから読む（direnv がそこの .envrc を読むため）。
             fish_conf = Path(home) / ".config/fish"
             fish_conf.mkdir(parents=True)
@@ -319,7 +318,7 @@ class LaunchTest(unittest.TestCase):
         assets = root / ".config/dotfiles-agent"
         assets.mkdir(parents=True)
         shutil.copy(ROOT / "configs/agent/select-cli.sh", assets)
-        shutil.copytree(SKILLS / "agents-orchestrator" / "scripts", assets / "skills/agents-orchestrator/scripts")
+        shutil.copytree(SKILLS / "agents-orchestrator" / "scripts", root / ".claude/skills/agents-orchestrator/scripts")
         fish_conf = root / ".config/fish"
         fish_conf.mkdir(parents=True)
         (fish_conf / "agent-env.fish").write_text("set -gx ORCH_ENV_DIR (pwd)\n")
@@ -463,7 +462,7 @@ class LaunchTest(unittest.TestCase):
     def test_codex_gets_the_orchestrator_prompt(self):
         out = self.launch("codex")
         self.assertEqual(out[0], "codex")
-        prompt = (ROOT / "configs/agent/codex-orchestrator.md").read_text(encoding="utf-8").rstrip("\n")
+        prompt = (ROOT / "configs/codex/orchestrator.md").read_text(encoding="utf-8").rstrip("\n")
         self.assertEqual("\n".join(out[1:]), prompt)
         self.assertNotIn("agents-orchestrator", prompt)
 

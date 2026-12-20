@@ -9,8 +9,9 @@ dotfilesに何があり、どこへ置かれ、何をしているかを、全体
 3. [普段の使われ方](#普段の使われ方)
 4. フォルダごとの詳細
    - [リポジトリ直下](#リポジトリ直下)
-   - [`configs/agent/`](#configsagent): Claude CodeとCodexの共通指示・Claude専用のスキルとhook
-   - [`configs/claude/`](#configsclaude): Claude Code本体の設定
+   - [`configs/agent/`](#configsagent): CLIの選択と共通ツール
+   - [`configs/claude/`](#configsclaude): Claude Codeの指示・設定・スキル・hook
+   - [`configs/codex/`](#configscodex): Codexの指示と窓口
    - [`configs/fish/`](#configsfish): シェル
    - [`configs/tmux/`](#configstmux): ターミナルマルチプレクサ
    - [`configs/nvim/`](#configsnvim): エディタ
@@ -34,8 +35,9 @@ dotfilesに何があり、どこへ置かれ、何をしているかを、全体
 dotfiles/
 ├── install.sh            セットアップの起点。configs/ を $HOME へ symlink し、ツールを入れる
 ├── configs/              設定の本体。アプリごとに 1 フォルダ
-│   ├── agent/            共通指示・各CLIの窓口・Claude専用のスキルとhook
-│   ├── claude/           Claude Code 本体の settings.json・statusline
+│   ├── agent/            CLI の選択と共通ツール
+│   ├── claude/           Claude Code の指示・設定・スキル・hook
+│   ├── codex/            Codex の指示と窓口
 │   ├── fish/             シェル。abbr、関数、orchestrator コマンド
 │   ├── tmux/             tmux.conf と、リンクを開く・PR を開くスクリプト
 │   ├── nvim/             AstroNvim v5 の設定
@@ -60,7 +62,7 @@ dotfiles/
 | --- | --- | --- |
 | 基本 | `mise`、`fish`、`git`、`gh` | ツールを入れ、シェルとGitの動きを決める |
 | 画面 | `ghostty`、`tmux`、`nvim`、`lazygit`、`hammerspoon`、`karabiner` | ターミナル、エディタ、ウィンドウ、キー |
-| AIエージェント | `agent`、`claude`、`textlint`、`orca` | Claude CodeとCodexの指示、窓口とworker（仕事の項目はlazygtd）、Claudeの文面確認、進み具合のパネル |
+| AIエージェント | `agent`、`claude`、`codex`、`textlint`、`orca` | Claude CodeとCodexの指示、窓口とworker（仕事の項目はlazygtd）、Claudeの文面確認、進み具合のパネル |
 
 最近の変更の大半はAIエージェントの層に入っている（2026年10月20日以降のコミットで変わったファイルの数は、`configs/agent`と`configs/tmux`がそれぞれ100前後、`docs/agent-assets.md`が47、ほかは1桁から十数）。`configs/tmux`の多くは、のちに消した前の窓口（hub）の分。
 
@@ -70,13 +72,14 @@ dotfiles/
 
 | ソース | 置き場所 | 置き方 |
 | --- | --- | --- |
-| `configs/<app>/`（下の3つ以外すべて） | `~/.config/<app>` | フォルダごとsymlink |
+| `configs/<app>/`（agent、claude、codex、hammerspoonを除く） | `~/.config/<app>` | フォルダごとsymlink |
 | `configs/hammerspoon/` | `~/.hammerspoon` | フォルダごとsymlink |
 | `configs/agent/` | `~/.config/dotfiles-agent` | 共通コマンドから参照するsymlink |
 | `configs/agent/cli.local` | `~/.config/dotfiles-agent-cli` | マシンごとのCLI選択ファイルをsymlink |
-| `configs/agent/AGENTS.md` | Claudeは`~/.claude/CLAUDE.md`、Codexは`~/.codex/AGENTS.md`（`CODEX_HOME`で変更可） | ファイルをsymlink |
-| `configs/agent/skills/<name>/` | `~/.claude/skills/<name>` | Claudeを選んだときだけスキルごとにsymlink |
-| `configs/agent/hooks/*` | `~/.claude/hooks/` | ファイルごとにsymlinkし、実行ビットを付ける |
+| `configs/claude/CLAUDE.md` | `~/.claude/CLAUDE.md` | Claudeを選んだときにsymlink |
+| `configs/codex/AGENTS.md` | `~/.codex/AGENTS.md`（`CODEX_HOME`で変更可） | Codexを選んだときにsymlink |
+| `configs/claude/skills/<name>/` | `~/.claude/skills/<name>` | Claudeを選んだときだけスキルごとにsymlink |
+| `configs/claude/hooks/*` | `~/.claude/hooks/` | ファイルごとにsymlinkし、実行ビットを付ける |
 | `configs/claude/*.sh` | `~/.claude/` | ファイルごとにsymlink |
 | `configs/claude/settings.json`と`settings.local.json` | `~/.claude/settings.json` | 合成して普通のファイルとして書き出す |
 | `configs/git/ignore.shared` | `configs/git/ignore`の先頭の区切りの中 | 書き出す（`configs/git/ignore`はgitignore済み） |
@@ -106,8 +109,8 @@ dotfiles/
 
 1. Ghostty（`configs/ghostty/`）を開くと、fish（`configs/fish/`）が起動する。`conf.d/00-init.fish`がmise・direnv・zoxideを有効にし、miseが`configs/mise/config.local.toml`のツール（fzf、rg、gh、tmux、lazygitなど）をPATHに載せる。
 2. tmux（`configs/tmux/`）はprefixが`Ctrl-Space`。GhosttyかWezTermで押すとKarabiner（`configs/karabiner/`）が英数キーも送り、IMEをオフにする。`prefix g`でlazygit、`prefix e`でnvim、`prefix p`でPRのURLからworktreeを開く。
-3. Claude Codeは`configs/claude/settings.json`で動きが決まる。tmuxのウィンドウ名に状態の印（🟡作業中、🔴確認待ち、🟢終わった）を付けるhook、外に出る文面を止めるhook、textlintのhookがここで配線される。hookの本体は`configs/agent/hooks/`にある。
-4. 窓口（`claude --bg -n orchestrator`）はbackgroundで常駐し、lazygtdのTUIを開いたとき（`configs/fish/functions/lazygtd.fish`）や見張りのworkerが、止まっていれば起こす。窓口と話すときは`orchestrator`コマンド（`configs/fish/functions/orchestrator.fish`）で今のターミナルにattachする。窓口は依頼ごとにbackgroundのworker（`claude --bg`）を起こし、見張りのworker`chore-hub-watch`が30分ごとにGitHubとSlackを読む。リポジトリを変えるworkerはそのリポジトリのworktreeで、ほかは`~/hub/workers/<worker名>/`で動く。決まりは`configs/agent/skills/`の`agents-orchestrator`・`agents-worker`・`agents-watch`の3つのskill。
+3. Claude Codeは`configs/claude/settings.json`で動きが決まる。tmuxのウィンドウ名に状態の印（🟡作業中、🔴確認待ち、🟢終わった）を付けるhook、外に出る文面を止めるhook、textlintのhookがここで配線される。hookの本体は`configs/claude/hooks/`にある。
+4. 窓口（`claude --bg -n orchestrator`）はbackgroundで常駐し、lazygtdのTUIを開いたとき（`configs/fish/functions/lazygtd.fish`）や見張りのworkerが、止まっていれば起こす。窓口と話すときは`orchestrator`コマンド（`configs/fish/functions/orchestrator.fish`）で今のターミナルにattachする。窓口は依頼ごとにbackgroundのworker（`claude --bg`）を起こし、見張りのworker`chore-hub-watch`が30分ごとにGitHubとSlackを読む。リポジトリを変えるworkerはそのリポジトリのworktreeで、ほかは`~/hub/workers/<worker名>/`で動く。決まりは`configs/claude/skills/`の`agents-orchestrator`・`agents-worker`・`agents-watch`の3つのskill。
    Codexを選んだマシンでは、`orchestrator`がCodexを窓口として開く。委任はCodexのサブエージェントを使う。
 5. 画面に出たリンク（OSC 8）をtmuxでクリックすると`configs/tmux/scripts/open-link.sh`が開く。`.md`はpopupのleaf、ほかのテキストはpopupのnvim、フォルダはFinder。leafの中のリンクもクリックで開く（`leaf-view.py`）。
 6. ウィンドウの配置はHammerspoon（`configs/hammerspoon/`）が`Alt`系のキーで行う。
@@ -126,74 +129,23 @@ dotfiles/
 
 ### `configs/agent/`
 
-Claude CodeとCodexの共通指示、CLIごとの窓口、Claude専用のスキルとhook。配線と決まりは[`docs/agent-assets.md`](agent-assets.md)。
+CLIの選択と両方で使うツールを置く。配線と決まりは[`docs/agent-assets.md`](agent-assets.md)。
 
-`configs/agent/AGENTS.md`は、どのリポジトリでも毎回読まれる共通の指示。対話シェルはfish、Bash・zshのツールコマンドはPOSIX構文を使う。周りのコードに合わせること、外に出す文面はまず`.md`に下書きしてtextlintを通すこと、会社や案件の文脈をdotfilesに置かないことも書く。
-
-- `configs/agent/select-cli.sh`はマシンのCLI選択を解決する。インストーラーとfishの`agent`が共用する。
-- `configs/agent/codex-orchestrator.md`はCodexを窓口として開くときの初期指示。
+- `configs/agent/select-cli.sh` はマシンのCLI選択を解決する。インストーラーとfishの `agent` が共用する。
 - `configs/agent/scripts/md_to_gdocs.py` はfishの `md-gdocs` から呼ぶ。Markdownの箇条書きをGoogle Docsへの貼り付け用に変換し、pbcopyがなければ標準出力に出す。
 
-#### Claude Codeのスキル（`configs/agent/skills/`）
-
-Codexには配置しない。Codexの窓口もこれらのスキルを参照しない。
-
-| skill | いつ使うか | 付属のスクリプト |
-| --- | --- | --- |
-| `configs/agent/skills/agents-orchestrator/` | 窓口が起動時に読む。依頼を自分で作業せずゴール単位でworkerに任せる、仕事の項目をlazygtdのCLIで持つ（話題は項目で答える、ユーザーの番・待ち・資料の書き方、workerと項目の結び）、急ぎでない知らせを項目への返事にためて聞かれたときにまとめて渡す、承認の要る操作、用が済んだworkerを聞かずに`claude rm`で片付けて続きは新しいworkerに項目の資料から始めさせること | `scripts/ensure_orchestrator.py`: backgroundの窓口が動いていなければ、止まった窓口を`--resume`で続けるか新しく起動する（端末の窓口が動いていれば起こさない）。`scripts/lazygtd_events.py`: lazygtdの動き（inboxの新しい項目、ユーザーの返事、workerの決まっていないagentの項目、TUIでの問いの答え）を窓口に知らせる。窓口がbackgroundのBashで`wait`を動かし、出来事が出たら1種類1行で出して終わる。`forward`は「エージェントへ」の発言をworkerへそのまま渡す文と届けたと記録するコマンドを出し、`answer`は問いの答えをDBから読むだけで出し、`record`は窓口で聞いた答えをlazygtdに書く。`scripts/gtd.py`: lazygtdに移す前のhub v2の項目（`~/hub/gtd/items/<id>.md`）を読むだけの口（`json`・`show`） |
-| `configs/agent/skills/agents-worker/` | 窓口が起こしたworkerが読む。ゴールを通しで進め、取り消せる判断は推奨で決めて「決めたこと」にまとめること、報告の形（完了・要判断・送信の確認待ち・ブロック）、AskUserQuestionを使わないこと、署名つきのコミットの決まり（署名を外さず、止まったら報告する）、すぐ片付けられても続けられるよう報告と成果物を`~/hub/workers/<worker名>/report.md`に残すこと | なし |
-| `configs/agent/skills/agents-watch/` | 見張りのworkerが30分ごとに読む。GitHubのレビュー依頼・自分のPRの動き、Slackのメンションを、急ぎかどうかを付けて窓口へ知らせる。返信済みのメンションは知らせず、その項目は済ませる。lazygtdの連絡待ちのPRが閉じていたら、項目を次の行動に戻す | `scripts/watch.py`: `gh api graphql`で読むだけ。知らせ済みの記録。`waiting`はlazygtdの連絡待ちの`watch`のPRを読み、すべて閉じたものを`lazygtd watch-resolve`で戻す。`mentions`・`replied`は返信済みのメンションの項目を`lazygtd done`で済ませる |
-
-#### hook（`configs/agent/hooks/`）
-
-置くのはここ、いつ動くかは`configs/claude/settings.json`で決める。
-
-| ファイル | いつ動くか | 何をするか |
-| --- | --- | --- |
-| `configs/agent/hooks/update-tmux-window-title.sh` | 依頼を送ったとき🟡、確認待ち🔴、終わったとき🟢 | tmuxのウィンドウ名の先頭に状態の印を付ける |
-| `configs/agent/hooks/clear-tmux-window-title.sh` | セッションの終了 | 同じウィンドウにほかのClaudeがいなければ印を消す |
-| `configs/agent/hooks/clear-green-tmux-window-title.sh` | tmuxでウィンドウを移ったとき（`tmux.conf`のhook） | 🟢だけを消す |
-| `configs/agent/hooks/textlint-markdown.sh` | `.md`を書いた直後 | textlintにかけ、指摘があれば書き直させる |
-| `configs/agent/hooks/textlint-mcp.sh` | MCPのtoolを呼ぶ前 | 送る本文の日本語をtextlintにかけ、指摘があれば止める |
-| `configs/agent/hooks/external-post-guard.py` | MCPのtoolと、ghの書き込みの前 | リンクになっていないチケットID・PR番号、曜日のない日付を止める。通れば、承認の記録があれば通し、無ければ送り先と本文を見せて確認を出す |
-| `configs/agent/hooks/approvals.py` | 窓口がユーザーの承認の直後に呼ぶ | 承認した操作を1回だけ通す記録を`~/hub/state/approvals/`に書く（30分で切れる）。workerに向けた記録は`--worker <worker名>`で書く（古い`--thread`も受け付ける） |
-| `configs/agent/hooks/approval-gate.py` | 確認ダイアログの直前、toolの実行前と実行後 | workerとbackgroundの窓口ではダイアログの代わりに断り、承認の流れに乗せる。承認の記録と一致すれば通す。PreToolUseで記録を使った同じ呼び出しのダイアログも1度だけ通し、実行後にその印を消す。窓口以外が承認の記録を書くのと、lazygtdの問いに答える（`lazygtd questions ID CHOICE`・`question-reply`・`question-reason`・`lazygtd_events.py record`）のと、承認・送信の確認の問いを出すのを止める。どのセッションからも`lazygtd-approval.py`の実行を止める |
-| `configs/agent/hooks/lazygtd-approval.py` | lazygtdのTUIで承認・送信の確認の問いに「承認する」を選んだとき（`lazygtd --on-approval`） | 呼んだのが人の端末のlazygtdのTUIかをプロセスの親子で確かめ、問いの中身から承認の記録を1件書く。計画の問い（`action`の`type`が`plan`）なら、計画の呼び出しごとに1件ずつ書く |
-| `configs/agent/hooks/lazygtd_fast_lane.py` | `external-post-guard.py`と`approval-gate.py`が読む | Lettuce222/lazygtdの変更の流れ（`--repo Lettuce222/lazygtd`の`gh pr create`・`merge`、lazygtdのcheckoutからの`git push origin <ref>:main`、mainにある`scripts/install-local.sh`）を、承認の記録なしで通すかを決める |
-| `configs/agent/hooks/tmux-socket-guard.py` | Bashの実行前 | いつも使っているtmuxサーバーを止めるコマンドを止める |
-| `configs/agent/hooks/agent-ui-guard.py` | Bashの実行前 | 人が押すボタンやほかのセッションへの入力に届くコマンド（読むだけでないOrcaのCLI、osascriptのUI操作と端末の操作、cliclick、いつものtmuxサーバーへのsend-keysとプログラムの起動、読むだけでないWezTermのCLI、openなどでの端末の起動）を確認に回す。承認の記録があれば通す |
-| `configs/agent/hooks/ask-preview-guard.py` | AskUserQuestionの前 | 全部は表示されないpreview（2000文字超え、端末に収まらない行数）と、上の返事を参照する問いを止める。`--check <file>`で下書きを確かめ、`--pages <file>`で本文をpreviewのページに分ける |
-| `configs/agent/hooks/gh-wrapper-env.py` | セッションの開始（起動・resume・`/clear`・compact） | `AGENT_GH_WRAPPER_DIR`（無ければfishの設定から読む）に`gh`があれば、Bashツールの`PATH`の先頭に置く。`claude --bg`のセッションは環境をdaemonから受け継ぐため、ラッパーより前にmiseの`gh`が来ることがある |
-
-#### テスト（`configs/agent/tests/`）
-
-`configs/agent/tests/`にある。どれも`python3 -m unittest configs/agent/tests/<ファイル>`で動き、本物のtmuxサーバー・gh・claudeには触らない。
-
-| テスト | 確かめるもの |
+| テスト | 確かめること |
 | --- | --- |
-| `configs/agent/tests/test_approvals.py` | `approvals.py`と`approval-gate.py` |
-| `configs/agent/tests/test_lazygtd_approval.py` | `lazygtd-approval.py`（作りもののプロセスの親子と問いで、記録の中身と断る場合） |
-| `configs/agent/tests/test_external_post_guard.py` | `external-post-guard.py` |
-| `configs/agent/tests/test_lazygtd_fast_lane.py` | `lazygtd_fast_lane.py`と、それを使う2つのhookが、lazygtdの流れだけを通し、ほかのリポジトリや操作の守りを変えないこと |
-| `configs/agent/tests/test_tmux_socket_guard.py` | `tmux-socket-guard.py` |
-| `configs/agent/tests/test_agent_ui_guard.py` | `agent-ui-guard.py`と、`approval-gate.py`がその呼び出しの記録を使わないこと |
-| `configs/agent/tests/test_ask_preview_guard.py` | `ask-preview-guard.py` |
-| `configs/agent/tests/test_gh_wrapper_env.py` | `gh-wrapper-env.py`（環境変数・fishからの読み取り、ラッパーが無いときに何も書かないこと） |
-| `configs/agent/tests/test_gtd.py` | `gtd.py`（読むだけの`json`・`show`と、書き込みのコマンドが無いこと） |
-| `configs/agent/tests/test_lazygtd_events.py` | `lazygtd_events.py`（作りもののlazygtdとDBで知らせの判定、`wait`が同時に1つだけ読むこと。lazygtdがPATHにあれば、一時のDBで本物のCLIも通す） |
-| `configs/agent/tests/test_ensure_orchestrator.py` | `ensure_orchestrator.py`（動いている・端末の窓口・止まった窓口・続けてもすぐ止まる・止めてあるときの扱い） |
-| `configs/agent/tests/test_agents_watch.py` | `watch.py`（lazygtdの連絡待ちと、返信済みのメンションの項目の扱いも） |
 | `configs/agent/tests/test_md_to_gdocs.py` | `md_to_gdocs.py` |
 | `configs/agent/tests/test_orchestrator.py` | `orchestrator`が開くCLIと引数・ディレクトリ（Claudeではbackgroundの窓口を起こしてattachする）、lazygtdのTUIを開くとbackgroundの窓口を起こすこと、workerがAskUserQuestionを使わないこと、workerのコミットの決まり、スキルが消した仕組み（`gtd.py`の書き込み・`cases.py`・`asks.py`・デスク）に戻らずlazygtdを使うこと |
 
-`~/hub/`（窓口の作業場所、リポジトリに紐づかないworkerの作業場所`~/hub/workers/`、承認の記録、見張りと知らせの状態、lazygtdに移す前の案件と項目の保存）と、lazygtdのDB（仕事の項目）はdotfilesの外にあり、追跡しない。前の窓口（hub、hub-dash）は消してあり、中身はtag `hub-v1-20261104`で見られる。
-
 ### `configs/claude/`
 
-Claude Code本体の設定。skillやhookの本体は`configs/agent/`に置く。
+Claude Codeのグローバル指示、設定、スキル、hookを置く。
 
 | ファイル | 役割 |
 | --- | --- |
+| `configs/claude/CLAUDE.md` | Claude Codeのグローバル指示。シェル、MCPでの外部投稿、情報の管理範囲を定める |
 | `configs/claude/settings.json` | 共通の設定。`install.sh`が`settings.local.json`と合成して`~/.claude/settings.json`に書き出す。主な中身は次の一覧 |
 | `configs/claude/statusline.sh` | ステータスラインにモデル、コンテキストの使用率のバー、トークン数、費用を出す |
 | `configs/claude/file-suggestion.sh` | `@`のファイル候補を`fd`と`fzf`で出す |
@@ -201,9 +153,66 @@ Claude Code本体の設定。skillやhookの本体は`configs/agent/`に置く�
 `configs/claude/settings.json`の主な中身は次のとおり。
 
 - permission: `defaultMode`は`auto`。`git add`・`commit`・`push`、`rg`、`ls`などは確認なしで許し、`printenv`・`env`・`export`など環境変数を読むものは禁止
-- hook: 上の[hookの表](#hookconfigsagenthooks)の配線
+- hook: 下の[hookの表](#hookconfigsclaudehooks)の配線
 - `language: Japanese`、`tui: fullscreen`、`autoMemoryEnabled: false`（覚えさせたいことはmemoryでなくskillや`CLAUDE.md`に書く）
 - 環境変数: subagentのモデルを`sonnet`にする
+
+#### Claude Codeのスキル（`configs/claude/skills/`）
+
+Codexには配置しない。Codexの窓口もこれらのスキルを参照しない。
+
+| skill | いつ使うか | 付属のスクリプト |
+| --- | --- | --- |
+| `configs/claude/skills/agents-orchestrator/` | 窓口が起動時に読む。依頼を自分で作業せずゴール単位でworkerに任せる、仕事の項目をlazygtdのCLIで持つ（話題は項目で答える、ユーザーの番・待ち・資料の書き方、workerと項目の結び）、急ぎでない知らせを項目への返事にためて聞かれたときにまとめて渡す、承認の要る操作、用が済んだworkerを聞かずに`claude rm`で片付けて続きは新しいworkerに項目の資料から始めさせること | `scripts/ensure_orchestrator.py`: backgroundの窓口が動いていなければ、止まった窓口を`--resume`で続けるか新しく起動する（端末の窓口が動いていれば起こさない）。`scripts/lazygtd_events.py`: lazygtdの動き（inboxの新しい項目、ユーザーの返事、workerの決まっていないagentの項目、TUIでの問いの答え）を窓口に知らせる。窓口がbackgroundのBashで`wait`を動かし、出来事が出たら1種類1行で出して終わる。`forward`は「エージェントへ」の発言をworkerへそのまま渡す文と届けたと記録するコマンドを出し、`answer`は問いの答えをDBから読むだけで出し、`record`は窓口で聞いた答えをlazygtdに書く。`scripts/gtd.py`: lazygtdに移す前のhub v2の項目（`~/hub/gtd/items/<id>.md`）を読むだけの口（`json`・`show`） |
+| `configs/claude/skills/agents-worker/` | 窓口が起こしたworkerが読む。ゴールを通しで進め、取り消せる判断は推奨で決めて「決めたこと」にまとめること、報告の形（完了・要判断・送信の確認待ち・ブロック）、AskUserQuestionを使わないこと、署名つきのコミットの決まり（署名を外さず、止まったら報告する）、すぐ片付けられても続けられるよう報告と成果物を`~/hub/workers/<worker名>/report.md`に残すこと | なし |
+| `configs/claude/skills/agents-watch/` | 見張りのworkerが30分ごとに読む。GitHubのレビュー依頼・自分のPRの動き、Slackのメンションを、急ぎかどうかを付けて窓口へ知らせる。返信済みのメンションは知らせず、その項目は済ませる。lazygtdの連絡待ちのPRが閉じていたら、項目を次の行動に戻す | `scripts/watch.py`: `gh api graphql`で読むだけ。知らせ済みの記録。`waiting`はlazygtdの連絡待ちの`watch`のPRを読み、すべて閉じたものを`lazygtd watch-resolve`で戻す。`mentions`・`replied`は返信済みのメンションの項目を`lazygtd done`で済ませる |
+
+#### hook（`configs/claude/hooks/`）
+
+置くのはここ、いつ動くかは`configs/claude/settings.json`で決める。
+
+| ファイル | いつ動くか | 何をするか |
+| --- | --- | --- |
+| `configs/claude/hooks/update-tmux-window-title.sh` | 依頼を送ったとき🟡、確認待ち🔴、終わったとき🟢 | tmuxのウィンドウ名の先頭に状態の印を付ける |
+| `configs/claude/hooks/clear-tmux-window-title.sh` | セッションの終了 | 同じウィンドウにほかのClaudeがいなければ印を消す |
+| `configs/claude/hooks/clear-green-tmux-window-title.sh` | tmuxでウィンドウを移ったとき（`tmux.conf`のhook） | 🟢だけを消す |
+| `configs/claude/hooks/textlint-markdown.sh` | `.md`を書いた直後 | textlintにかけ、指摘があれば書き直させる |
+| `configs/claude/hooks/textlint-mcp.sh` | MCPのtoolを呼ぶ前 | 送る本文の日本語をtextlintにかけ、指摘があれば止める |
+| `configs/claude/hooks/external-post-guard.py` | MCPのtoolと、ghの書き込みの前 | リンクになっていないチケットID・PR番号、曜日のない日付を止める。通れば、承認の記録があれば通し、無ければ送り先と本文を見せて確認を出す |
+| `configs/claude/hooks/approvals.py` | 窓口がユーザーの承認の直後に呼ぶ | 承認した操作を1回だけ通す記録を`~/hub/state/approvals/`に書く（30分で切れる）。workerに向けた記録は`--worker <worker名>`で書く（古い`--thread`も受け付ける） |
+| `configs/claude/hooks/approval-gate.py` | 確認ダイアログの直前、toolの実行前と実行後 | workerとbackgroundの窓口ではダイアログの代わりに断り、承認の流れに乗せる。承認の記録と一致すれば通す。PreToolUseで記録を使った同じ呼び出しのダイアログも1度だけ通し、実行後にその印を消す。窓口以外が承認の記録を書くのと、lazygtdの問いに答える（`lazygtd questions ID CHOICE`・`question-reply`・`question-reason`・`lazygtd_events.py record`）のと、承認・送信の確認の問いを出すのを止める。どのセッションからも`lazygtd-approval.py`の実行を止める |
+| `configs/claude/hooks/lazygtd-approval.py` | lazygtdのTUIで承認・送信の確認の問いに「承認する」を選んだとき（`lazygtd --on-approval`） | 呼んだのが人の端末のlazygtdのTUIかをプロセスの親子で確かめ、問いの中身から承認の記録を1件書く。計画の問い（`action`の`type`が`plan`）なら、計画の呼び出しごとに1件ずつ書く |
+| `configs/claude/hooks/lazygtd_fast_lane.py` | `external-post-guard.py`と`approval-gate.py`が読む | Lettuce222/lazygtdの変更の流れ（`--repo Lettuce222/lazygtd`の`gh pr create`・`merge`、lazygtdのcheckoutからの`git push origin <ref>:main`、mainにある`scripts/install-local.sh`）を、承認の記録なしで通すかを決める |
+| `configs/claude/hooks/tmux-socket-guard.py` | Bashの実行前 | いつも使っているtmuxサーバーを止めるコマンドを止める |
+| `configs/claude/hooks/agent-ui-guard.py` | Bashの実行前 | 人が押すボタンやほかのセッションへの入力に届くコマンド（読むだけでないOrcaのCLI、osascriptのUI操作と端末の操作、cliclick、いつものtmuxサーバーへのsend-keysとプログラムの起動、読むだけでないWezTermのCLI、openなどでの端末の起動）を確認に回す。承認の記録があれば通す |
+| `configs/claude/hooks/ask-preview-guard.py` | AskUserQuestionの前 | 全部は表示されないpreview（2000文字超え、端末に収まらない行数）と、上の返事を参照する問いを止める。`--check <file>`で下書きを確かめ、`--pages <file>`で本文をpreviewのページに分ける |
+| `configs/claude/hooks/gh-wrapper-env.py` | セッションの開始（起動・resume・`/clear`・compact） | `AGENT_GH_WRAPPER_DIR`（無ければfishの設定から読む）に`gh`があれば、Bashツールの`PATH`の先頭に置く。`claude --bg`のセッションは環境をdaemonから受け継ぐため、ラッパーより前にmiseの`gh`が来ることがある |
+
+#### テスト（`configs/claude/tests/`）
+
+`configs/claude/tests/`にある。どれも`python3 -m unittest configs/claude/tests/<ファイル>`で動き、本物のtmuxサーバー・gh・claudeには触らない。
+
+| テスト | 確かめるもの |
+| --- | --- |
+| `configs/claude/tests/test_approvals.py` | `approvals.py`と`approval-gate.py` |
+| `configs/claude/tests/test_lazygtd_approval.py` | `lazygtd-approval.py`（作りもののプロセスの親子と問いで、記録の中身と断る場合） |
+| `configs/claude/tests/test_external_post_guard.py` | `external-post-guard.py` |
+| `configs/claude/tests/test_lazygtd_fast_lane.py` | `lazygtd_fast_lane.py`と、それを使う2つのhookが、lazygtdの流れだけを通し、ほかのリポジトリや操作の守りを変えないこと |
+| `configs/claude/tests/test_tmux_socket_guard.py` | `tmux-socket-guard.py` |
+| `configs/claude/tests/test_agent_ui_guard.py` | `agent-ui-guard.py`と、`approval-gate.py`がその呼び出しの記録を使わないこと |
+| `configs/claude/tests/test_ask_preview_guard.py` | `ask-preview-guard.py` |
+| `configs/claude/tests/test_gh_wrapper_env.py` | `gh-wrapper-env.py`（環境変数・fishからの読み取り、ラッパーが無いときに何も書かないこと） |
+| `configs/claude/tests/test_gtd.py` | `gtd.py`（読むだけの`json`・`show`と、書き込みのコマンドが無いこと） |
+| `configs/claude/tests/test_lazygtd_events.py` | `lazygtd_events.py`（作りもののlazygtdとDBで知らせの判定、`wait`が同時に1つだけ読むこと。lazygtdがPATHにあれば、一時のDBで本物のCLIも通す） |
+| `configs/claude/tests/test_ensure_orchestrator.py` | `ensure_orchestrator.py`（動いている・端末の窓口・止まった窓口・続けてもすぐ止まる・止めてあるときの扱い） |
+| `configs/claude/tests/test_agents_watch.py` | `watch.py`（lazygtdの連絡待ちと、返信済みのメンションの項目の扱いも） |
+
+`~/hub/`（窓口の作業場所、リポジトリに紐づかないworkerの作業場所`~/hub/workers/`、承認の記録、見張りと知らせの状態、lazygtdに移す前の案件と項目の保存）と、lazygtdのDB（仕事の項目）はdotfilesの外にあり、追跡しない。前の窓口（hub、hub-dash）は消してあり、中身はtag `hub-v1-20261104`で見られる。
+
+### `configs/codex/`
+
+- `configs/codex/AGENTS.md` はCodexのグローバル指示。シェル、MCPでの外部投稿、情報の管理範囲を定める。Claudeの指示とは別々に編集する。
+- `configs/codex/orchestrator.md` はfishの `orchestrator` でCodexを選んだときの初期指示。通常起動には渡さない。
 
 ### `configs/fish/`
 
@@ -382,7 +391,7 @@ ZIPのSHA-256をチェックサム一覧と比べる。
 | ファイル | 役割 |
 | --- | --- |
 | `docs/overview.md` | このページ |
-| `docs/agent-assets.md` | `configs/agent/`と`configs/claude/`の決まりの全文。hookの細かい判定、承認の記録、窓口とworker、案件の一覧 |
+| `docs/agent-assets.md` | `configs/agent/`、`configs/claude/`、`configs/codex/`の決まりの全文。hookの細かい判定、承認の記録、窓口とworker、案件の一覧 |
 | `docs/configuration.md` | per-machine設定、`settings.json`の合成、gitのglobalのignore、mise、`--links-only`、tmuxのリンク、新しいアプリの足し方 |
 
 ### `tests/`
@@ -413,7 +422,7 @@ ZIPのSHA-256をチェックサム一覧と比べる。
 git log --since='1 week ago' --stat --pretty='%n%ad %s' --date=short
 
 # フォルダごとに絞る
-git log --oneline -- configs/agent/
+git log --oneline -- configs/agent/ configs/claude/ configs/codex/
 git log --oneline -- configs/tmux/ configs/fish/
 
 # 前回見たところから今までの差分（見た位置はtagで残しておく）

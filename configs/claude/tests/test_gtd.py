@@ -1,6 +1,6 @@
 """agents-orchestrator スキルの gtd.py（hub v2 の項目を読むだけの口）のテスト。
 
-実行: python3 -m unittest configs/agent/tests/test_gtd.py
+実行: python3 -m unittest configs/claude/tests/test_gtd.py
 
 一時ディレクトリを GTD_HOME にし、作りものの項目を置いて読む。
 """

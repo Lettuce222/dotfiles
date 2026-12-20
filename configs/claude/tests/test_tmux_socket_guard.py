@@ -1,6 +1,6 @@
 """tmux-socket-guard.py のテスト。
 
-実行: python3 -m unittest configs/agent/tests/test_tmux_socket_guard.py
+実行: python3 -m unittest configs/claude/tests/test_tmux_socket_guard.py
 
 hook をサブプロセスで呼ぶだけで、tmux は起動しない。
 """

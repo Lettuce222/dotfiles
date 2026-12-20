@@ -1,19 +1,20 @@
 # AI agent assets
 
-Claude Code と Codex の共通指示は `configs/agent/AGENTS.md` に置く。スキルは CLI ごとに管理する。
+グローバル指示は Claude Code 用の `configs/claude/CLAUDE.md` と Codex 用の `configs/codex/AGENTS.md` で別々に管理する。
+リポジトリ直下の `AGENTS.md` と `CLAUDE.md` は、このリポジトリだけに適用する。
 `install.sh` はマシンで選んだ CLI に合わせて配置する。選択方法は [設定ガイド](configuration.md#メインの-coding-agent-cli) を参照。
 
 ## 配置
 
 | 資産 | Claude Code | Codex |
 | --- | --- | --- |
-| 共通の指示 | `~/.claude/CLAUDE.md` | `${CODEX_HOME:-~/.codex}/AGENTS.md` |
+| グローバル指示 | `~/.claude/CLAUDE.md` | `${CODEX_HOME:-~/.codex}/AGENTS.md` |
 | スキル | `~/.claude/skills/<name>` | dotfiles からは配置しない |
 | Claude の hooks | `~/.claude/hooks/` | Claude 専用 |
 
 共通ツールは `~/.config/dotfiles-agent` 経由でどちらからも使える。
-`configs/agent/skills/` は Claude Code 専用。新しいスキルを追加しても Codex には配らない。
-Codex の `orchestrator` は、`codex-orchestrator.md` を渡した Codex を今のターミナルで開く。
+`configs/claude/skills/` は Claude Code 専用。新しいスキルを追加しても Codex には配らない。
+Codex の `orchestrator` は、`configs/codex/orchestrator.md` を渡した Codex を今のターミナルで開く。
 定期見張りや承認用 hooks は下記の Claude 構成の機能。Codex では内蔵のサブエージェントと権限設定を使う。
 「その他」を選んだ CLI は、専用の引数や hooks を付けずに今のターミナルで開く。
 
@@ -21,17 +22,20 @@ Codex の `orchestrator` は、`codex-orchestrator.md` を渡した Codex を今
 
 ## Skill
 
-skillは、作業の種類ごとに必要なときだけ読み込まれる。毎回読み込まれる`AGENTS.md`には、特定の作業でしか使わない知識を置かず、skillに移す。
+skillは、作業の種類ごとに必要なときだけ読み込まれる。グローバル指示には、特定の作業でしか使わない知識を置かず、skillに移す。
 
-Claude Codeのauto memoryは`settings.json`の`autoMemoryEnabled: false`で止めている。覚えさせたい振る舞いは、memoryではなくskill、`AGENTS.md`、リポジトリの`CLAUDE.md`に書く。memoryは決まりと食い違っても気づきにくいため。
+Claude Codeのauto memoryは`settings.json`の`autoMemoryEnabled: false`で止めている。覚えさせたい振る舞いは、memoryではなくskillや`CLAUDE.md`に書く。memoryは決まりと食い違っても気づきにくいため。
 
 - `agents-orchestrator`、`agents-worker`、`agents-watch`: 小さな窓口（`orchestrator`）の窓口、worker、見張りのworkerの決まり（下の「小さな窓口（orchestrator）」を参照）
 
 スキルに付けるスクリプトはスキルのディレクトリに置く。
 fish の `md-gdocs` は独立した `configs/agent/scripts/md_to_gdocs.py` を使う。
-テストは `configs/agent/tests/` に置く。
+Claude 専用のテストは `configs/claude/tests/`、両 CLI の起動と共通ツールのテストは `configs/agent/tests/` に置く。
 
 ## スキルのリンク
+
+以前の共通指示・スキル・hooks のリンクは、選択した CLI にかかわらず、この checkout の旧配置を指すものだけを新しい原本へ付け替える。
+未選択の CLI に新しい設定は追加しない。
 
 `~/.claude/skills/` にはほかの方法で導入したスキルもあるため、個別にリンクする。
 どの CLI を選んでも、この checkout の同名の原本を指すリンクのうち、
@@ -43,7 +47,7 @@ fish の `md-gdocs` は独立した `configs/agent/scripts/md_to_gdocs.py` を�
 
 ## Claude Code の hook の配線
 
-hook scriptの配置（`configs/agent/hooks/`）と発火設定（`configs/claude/settings.json`）は分ける。
+hook scriptの配置（`configs/claude/hooks/`）と発火設定（`configs/claude/settings.json`）は分ける。
 
 ### textlint
 
@@ -53,7 +57,7 @@ hook scriptの配置（`configs/agent/hooks/`）と発火設定（`configs/claud
 - npm依存のinstall: `install.sh`の`install_textlint`（`npm ci`）
 - 未installの機械ではhookは何もしない
 
-`textlint-mcp.sh`はClaude Codeの`PreToolUse`（全MCP tool）で、tool inputのうち本文らしいkey（`body`、`description`、`comment`、`text`など）の日本語をtextlintにかける。指摘があればexit 2で送信を止める。特定のserviceやtool名には依存させない。コードが入る`content`は対象外にする。`AGENTS.md`の「まず.mdに下書きする」ルールを機械的に担保するためのhook。
+`textlint-mcp.sh`はClaude Codeの`PreToolUse`（全MCP tool）で、tool inputのうち本文らしいkey（`body`、`description`、`comment`、`text`など）の日本語をtextlintにかける。指摘があればexit 2で送信を止める。特定のserviceやtool名には依存させない。コードが入る`content`は対象外にする。`CLAUDE.md`の「まず.mdに下書きする」ルールを機械的に担保するためのhook。
 
 ### 外部送信の確認
 
@@ -69,7 +73,7 @@ hook scriptの配置（`configs/agent/hooks/`）と発火設定（`configs/claud
 - 送る前の下書きは`external-post-guard.py --check <file>...`で同じ決まりに当てられる。指摘をファイルごとに標準出力へ出し、指摘があればexit 1、無ければ0、ファイルが無いときは2で終わる。決まりは送り先で変わらない（MarkdownのリンクもSlackのリンクも通す）ので、送り先は渡さない
 - ghの書き込みを`settings.json`の`permissions.ask`には書かない。PreToolUse hookの`allow`ではaskのルールを飛ばせず、承認の記録があってもダイアログが出てしまうため。確認はこのhookの`ask`で出す
 
-テストは`python3 -m unittest configs/agent/tests/test_external_post_guard.py configs/agent/tests/test_approvals.py`で実行する。
+テストは`python3 -m unittest configs/claude/tests/test_external_post_guard.py configs/claude/tests/test_approvals.py`で実行する。
 
 `textlint-mcp.sh`と同じく、特定のserviceやtool名には依存させない。
 
@@ -115,7 +119,7 @@ worker（`claude --bg`で起動したbackgroundのセッション）の画面は
 - 承認していない操作は今までどおり通らない。記録が無いか一致しなければ、workerではdeny、窓口ではダイアログになる
 - docsで決まっていないこと: PreToolUseの`allow`がauto modeの分類器を飛ばすかは書かれていない。飛ばさなければ、承認のあとでも分類器にブロックされ、workerは「ブロック」を報告する。auto modeのブロックは`PermissionRequest`を通らない（Claudeに理由が返るだけ）ので、workerのスキルで「要判断」に回させている
 
-`settings.json`からは`python3`で呼ぶ。テストは`python3 -m unittest configs/agent/tests/test_approvals.py`。
+`settings.json`からは`python3`で呼ぶ。テストは`python3 -m unittest configs/claude/tests/test_approvals.py`。
 
 ### lazygtdの変更の流れは承認なしで通す
 
@@ -129,7 +133,7 @@ worker（`claude --bg`で起動したbackgroundのセッション）の画面は
 - `lazygtd_fast_lane.py`はhookの本体（symlinkの先）と同じディレクトリから読む。読めないとき（古いcheckout）は、どのhookも今までどおり承認を求める
 - PreToolUseの`allow`がauto modeの分類器を飛ばすかは、上と同じく決まっていない。分類器に止められたら、workerは「要判断」を報告する
 
-テストは`python3 -m unittest configs/agent/tests/test_lazygtd_fast_lane.py`。
+テストは`python3 -m unittest configs/claude/tests/test_lazygtd_fast_lane.py`。
 
 ### lazygtdのTUIで承認する
 
@@ -146,7 +150,7 @@ worker（`claude --bg`で起動したbackgroundのセッション）の画面は
 - 窓口は`lazygtd_events.py`の知らせ（「承認の問いに答えがありました」）を受け、`lazygtd_events.py answer <ID>`の`approved`がtrue（選択肢1で、その問いの記録がある）のときだけ、記録のとおりに実行する（workerの操作なら、workerに実行し直させる）
 - lazygtdのCLIからは承認できない（`questions ID 1`は承認・送信の確認の問いには断られる）。答えを書けても、記録はTUIのhookでしか書かれない
 - 守れる範囲は`approvals.py`と同じ。CLIで答える、hookを直接呼ぶ、TUIをptyの中で動かす、端末に文字を打つ（`agent-ui-guard.py`が止める）といった、うっかりと素直な試みは止める。同じユーザーのプロセスは記録のファイルを直接書けるので、悪意のあるプロセスは防げない
-- テストは`python3 -m unittest configs/agent/tests/test_lazygtd_approval.py`
+- テストは`python3 -m unittest configs/claude/tests/test_lazygtd_approval.py`
 
 ### 窓口の確認ダイアログ
 
@@ -162,7 +166,7 @@ lazygtdにも、外のhookが期限付きの許可の問いを書いて答えを
 - `TMUX_TMPDIR`や`unset TMUX`でサーバーを分けようとしているのに、`-L`も`-S`も付けないtmuxを実行するコマンドも止める
 - 見るのはコマンドラインだけで、実行するスクリプトの中のtmuxは見えない
 
-実行ビットに頼らないよう、`settings.json`からは`python3`で呼ぶ。テストは`python3 -m unittest configs/agent/tests/test_tmux_socket_guard.py`で実行する。
+実行ビットに頼らないよう、`settings.json`からは`python3`で呼ぶ。テストは`python3 -m unittest configs/claude/tests/test_tmux_socket_guard.py`で実行する。
 
 ### エージェントに承認のボタンを押させない
 
@@ -177,7 +181,7 @@ lazygtdにも、外のhookが期限付きの許可の問いを書いて答えを
 - 止めたものは、そのセッション向けの承認の記録（`approvals.py`）と一致すれば1回だけ通す。無ければ`ask`を返し、対話のセッションでは人がダイアログで決め、workerでは`approval-gate.py`が「要判断」に回す。`approval-gate.py pre`はこれらの呼び出しの記録を使わない（2つのhookで同じ記録を取り合わないように）
 - 見るのはコマンドラインだけで、実行するスクリプトの中（端末やtmuxの操作、socketへの直接の接続を含む）や、nodeから動かしたOrcaのCLIは見えない。同じユーザーで動くので、間違いと素直な試みを止めるもので、サンドボックスではない
 
-`settings.json`からは`python3`で呼ぶ。テストは`python3 -m unittest configs/agent/tests/test_agent_ui_guard.py`。
+`settings.json`からは`python3`で呼ぶ。テストは`python3 -m unittest configs/claude/tests/test_agent_ui_guard.py`。
 
 ### AskUserQuestionのpreview
 
@@ -197,7 +201,7 @@ Claude Code（2.1.322で確認）は、AskUserQuestionの選択肢のpreviewを�
 - 窓口の使い方は`agents-orchestrator`の「承認をもらって実行する」の1
 - Claude Codeの上げ方で上限が変わりうる。previewが伏せられたのにhookが通したときは、本体の`preview cannot be shown in full`の周りの判定を見直す
 
-`settings.json`からは`python3`で呼ぶ。テストは`python3 -m unittest configs/agent/tests/test_ask_preview_guard.py`で実行する。
+`settings.json`からは`python3`で呼ぶ。テストは`python3 -m unittest configs/claude/tests/test_ask_preview_guard.py`で実行する。
 
 ## 小さな窓口（orchestrator）
 
@@ -233,7 +237,7 @@ Claude Code（2.1.322で確認）は、AskUserQuestionの選択肢のpreviewを�
 - `claude`は窓口のディレクトリで、`configs/fish/agent-env.fish`を読んだ子のfishから起動する（`orchestrator --terminal`と同じ環境）
 - 確かめたこと（2026年12月1日、Claude Code 2.1.333）: backgroundのセッションは、ターンを終えたあとでも、`run_in_background`のBashが終わると起こされる。backgroundのセッションにもcross-sessionのSendMessageが届く。AskUserQuestionはbackgroundのセッションでは`PermissionRequest`を通り、`approval-gate.py`が断る（backgroundの窓口にはlazygtdのdeskの問いで聞くよう、workerには「要判断」で報告するよう返す）
 - 承認: `approvals.py`と`approval-gate.py`は窓口を名前で見分けるので、backgroundの窓口でも記録を書け、記録を使える。確認ダイアログは出ず、`approval-gate.py`が断るので、承認はすべてlazygtdのTUIの承認の問いでもらう
-- テストは`python3 -m unittest configs/agent/tests/test_ensure_orchestrator.py configs/agent/tests/test_orchestrator.py`
+- テストは`python3 -m unittest configs/claude/tests/test_ensure_orchestrator.py configs/agent/tests/test_orchestrator.py`
 
 ### 仕事の項目（lazygtd）
 
@@ -244,7 +248,7 @@ Claude Code（2.1.322で確認）は、AskUserQuestionの選択肢のpreviewを�
 - 書く人: 窓口が、依頼を受けたとき、ユーザーの番や待ちが生まれたとき、workerを片付ける前に書く。見張りは解けた連絡待ちを次の行動に戻すだけ。workerは問い（`question-import`）だけを書く
 - workerと項目の結び: 窓口が項目の指示（`instruct`）の1行目を`worker: <worker名>`にする。lazygtdのlinksはhttp(s)だけで、workerの名前の欄も無いため
 - TUIのエージェントの欄: lazygtdのTUIは、サイドバーの一番上に、動いている窓口とworkerと、それぞれのいまのステップを出す。workerは、指示の1行目の`worker:`と、`message-delivered`の宛先で見分ける。`configs/fish/functions/lazygtd.fish`が、TUIで開くとき`--watch-agents <claudeの絶対パス>`を足す（lazygtdの`--help`にあり、`claude`が見つかるときだけ）。lazygtdは5秒ごとに`claude agents --json`を読み、busyかどうかと、`~/.claude/tasks/<sessionId>/`のin_progressのステップを出す。無ければDBだけの表示になる
-- 前の仕組みの案件（`~/hub/state/cases/`）とhub v2の項目（`~/hub/gtd/`）は、lazygtdに移したあと読むだけの保存として残す。`agents-orchestrator`の`scripts/gtd.py`は、移さなかった項目を読むだけの口（`json`・`show`）。テストは`python3 -m unittest configs/agent/tests/test_gtd.py`
+- 前の仕組みの案件（`~/hub/state/cases/`）とhub v2の項目（`~/hub/gtd/`）は、lazygtdに移したあと読むだけの保存として残す。`agents-orchestrator`の`scripts/gtd.py`は、移さなかった項目を読むだけの口（`json`・`show`）。テストは`python3 -m unittest configs/claude/tests/test_gtd.py`
 
 `agents-orchestrator`の`scripts/lazygtd_events.py`は、lazygtdの動きを窓口に知らせる。Pythonの標準ライブラリとlazygtdのCLIだけで動き、`record`のほかはlazygtdに書き込まない。前はOrcaのHub (local)が窓口のターミナルに1行を打ち込んでいたが、lazygtdの振り分け係（`dispatcher_item`）はlazygtdが起動する別のセッションにしか送れず、動いている窓口のセッションには届かないので、窓口が自分で待つ形にした。
 
@@ -258,7 +262,7 @@ Claude Code（2.1.322で確認）は、AskUserQuestionの選択肢のpreviewを�
 - lazygtdを読む`wait`は同時に1つだけ（`~/hub/state/lazygtd-events.json.wait.lock`をflockで持つ）。2つの`wait`が同時に読むと、出来事が片方にしか出ないため。同じセッションの`wait`がもう動いていれば、2つ目はそのことを1行出してすぐ終わる（終了コード5）。ほかのセッションの`wait`が動いていれば、それが終わるまで順番を待ってから読み始める（端末の窓口を閉じると、backgroundの窓口の`wait`が引き継ぐ）
 - 窓口のセッションが終わっても、`run_in_background`の`wait`は親のシェルごと残り、lockを持ち続けることがある（2026年12月1日に見た）。そのままだと、新しい窓口の`wait`は順番待ちのまま、出来事は終わったセッションの出力に出て消える。そこで、順番を待つ`wait`は60秒ごとに`claude agents --json --all`を読み、lockを持つ`wait`のセッションが一覧に無いか`pid`が無ければ、そのpidが`lazygtd_events.py wait`であることを`ps`で確かめてからSIGTERMで止め、引き継ぐ（`~/hub/state/lazygtd-events.log`に1行残す）。`state`（`done`など）では決めない。`done`でもプロセスが残るセッションがあるため。lockを持つ`wait`も、60秒ごとに自分のセッションが終わっていないか確かめ、終わっていれば次を読まずに何も出さずに終わる
 
-テストは`python3 -m unittest configs/agent/tests/test_lazygtd_events.py`で実行する。
+テストは`python3 -m unittest configs/claude/tests/test_lazygtd_events.py`で実行する。
 
 `agents-watch`の`scripts/watch.py`は、`gh api graphql`で読むスクリプト。GitHubには書き込まない。lazygtdに書くのは`waiting`（連絡待ちを次の行動に戻す）と`replied`（返信済みのメンションの項目を済ませる）だけ。`hours`が`watch-heartbeat`に時刻を書き、窓口は`stale`で見張りの停止に気づく。状態は`~/hub/state/`（`AGENT_ORCHESTRATOR_HOME`か`AGENT_WATCH_STATE`で変わる）に置く。
 
@@ -271,7 +275,7 @@ Claude Code（2.1.322で確認）は、AskUserQuestionの選択肢のpreviewを�
 - `watch-failures.json`: 読めなかった回数をサブコマンド（`prs`・`waiting`・`mentions`・`replied`・`slack`）ごとに数え、読めたら消す。`prs`・`waiting`は、ghかlazygtdが失敗した、GraphQLの`errors`が付いた（消えたPRの`NOT_FOUND`は除く）、SAMLのSSOが切れて検索の結果から組織が除かれた（RESTの検索の`X-GitHub-SSO: partial-results`）ときに、何も記録せず終了コード2で終わり、何を読めなかったかを標準エラーに出す。Slackの失敗は`watch.py failed slack <要点>`で数える。認証切れは1回目、ほかは3回目にだけ、窓口へ送る「ブロック:」の行を足す。終了コードを0のままエラーの行を標準出力に混ぜないのは、標準出力を「記録済みの新しい出来事」に保つため
 - `waiting`: lazygtdの連絡待ち（`list --json --box waiting --open`）のうち、`watch`がPRのURLだけのものについて、PRの状態とレビューを読む。すべてmerge・close済みなら`lazygtd watch-resolve … --by chore-hub-watch`で次の行動に戻して`resolved`を、まだ開いていれば`open`（PRごとの`state`・`reviewDecision`・`reviews`）を1行ずつ出す。レビューで待ちが解けたかの判断は見張りがする。`--dry-run`では戻さない。lazygtdを開いているあいだもPRを確かめさせるときは、TUIを`--watch-github <ghの絶対パス> --watch-private`で開いてもよい（lazygtdの`docs/pr-watch.md`）
 
-テストは`python3 -m unittest configs/agent/tests/test_agents_watch.py`で実行する。
+テストは`python3 -m unittest configs/claude/tests/test_agents_watch.py`で実行する。
 
 `--worktree`の作るworktreeは、どのリポジトリでも`git status`に出ないよう、`configs/git/ignore`で無視する。片付けは`claude rm <id>`で、worktreeも安全なら一緒に消える。
 

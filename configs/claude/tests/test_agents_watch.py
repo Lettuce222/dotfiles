@@ -1,6 +1,6 @@
 """agents-watch スキルの watch.py のテスト。
 
-実行: python3 -m unittest configs/agent/tests/test_agents_watch.py
+実行: python3 -m unittest configs/claude/tests/test_agents_watch.py
 
 判定の関数、検索のページ送り、設定の読み込み、seen の記録を確かめる。gh は呼ばない（差し替える）。
 """

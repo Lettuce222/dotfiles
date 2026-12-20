@@ -1,6 +1,6 @@
 """lazygtd_fast_lane.py と、それを使う hook（external-post-guard.py、approval-gate.py）のテスト。
 
-実行: python3 -m unittest configs/agent/tests/test_lazygtd_fast_lane.py
+実行: python3 -m unittest configs/claude/tests/test_lazygtd_fast_lane.py
 
 Lettuce222/lazygtd の PR の作成・マージ、main への push、install-local だけが
 承認なしで通り、ほかのリポジトリと、ほかの操作の守りは変わらないことを確かめる。

@@ -6,7 +6,7 @@
 
 - Fish: `configs/fish/**/*.local.fish`（補完はファイル名がコマンド名と一致する必要があるため、`conf.d/*.local.fish`内で読み込む）
 - Fish function: `configs/fish/functions/local/*`
-- `orchestrator` と Claude Code の Bash ツールで独自の `gh` ラッパーを優先する場合は、実行ファイルを含むディレクトリを `AGENT_GH_WRAPPER_DIR` で指定する（`conf.d/*.local.fish` で `set -gx`）。Claude Code では SessionStart の hook（`configs/agent/hooks/gh-wrapper-env.py`）がこの値を読み、Bash ツールの `PATH` の先頭に置く。
+- `orchestrator` と Claude Code の Bash ツールで独自の `gh` ラッパーを優先する場合は、実行ファイルを含むディレクトリを `AGENT_GH_WRAPPER_DIR` で指定する（`conf.d/*.local.fish` で `set -gx`）。Claude Code では SessionStart の hook（`configs/claude/hooks/gh-wrapper-env.py`）がこの値を読み、Bash ツールの `PATH` の先頭に置く。
 - Claude Code: `configs/claude/settings.local.json`（下の「Claude Codeのuser設定」を参照）
 - mise: `configs/mise/config.toml`（下の「miseの設定」を参照）
 - Gitのglobalのignore: `configs/git/ignore`（下の「Gitのglobalのignore」を参照）
@@ -32,10 +32,10 @@ fish では `agent --which` で確認し、`agent` で起動する。CLI 固有�
 「その他」のコマンドは `install.sh` では導入しないので、別途インストールして PATH に追加する。
 `agent` と `orchestrator` から起動できる。追加のリポジトリが必要な場合はそのリポジトリで `agent` を起動する。
 
-Claude を選ぶと Claude の設定とスキルを反映する。Codex を選ぶと
-`${CODEX_HOME:-~/.codex}/AGENTS.md` に共通指示を配置する。手持ちの指示があればスキップして表示する。
-Codex にはスキルを配置しない。以前の共有スキルのリンクは、選択した CLI にかかわらず
-[スキルのリンクの規約](agent-assets.md#スキルのリンク)に従って外す。
+Claude を選ぶと `configs/claude/CLAUDE.md` と Claude の設定・スキル・hooks を反映する。
+Codex を選ぶと `configs/codex/AGENTS.md` を `${CODEX_HOME:-~/.codex}/AGENTS.md` に配置する。手持ちの指示があればスキップして表示する。
+Codex にはスキルを配置しない。以前の共通指示・スキル・hooks のリンクは、選択した CLI にかかわらず
+[スキルのリンクの規約](agent-assets.md#スキルのリンク)に従って移行する。
 切り替え後も、以前の CLI の設定・セッションは利用できる。
 
 ## Claude Codeのuser設定
@@ -140,7 +140,7 @@ python3が無いマシンではleafだけで開く。
 
 1. `configs/{app}/`に設定を置く。
 2. `install.sh`のsymlink loopが対象を拾うことを確認する。
-3. `claude`、`agent`、`hammerspoon`は特殊扱いなので専用処理を確認する。
+3. `claude`、`codex`、`agent`、`hammerspoon`は特殊扱いなので専用処理を確認する。
 4. `install.sh`を再実行し、冪等性とlink先を検証する。
 
 ## OS固有処理

@@ -1,6 +1,6 @@
 """ask-preview-guard.py のテスト。
 
-実行: python3 -m unittest configs/agent/tests/test_ask_preview_guard.py
+実行: python3 -m unittest configs/claude/tests/test_ask_preview_guard.py
 
 hook をサブプロセスで呼ぶ。端末の大きさは tmux と /dev/tty から取れないようにして、
 既定の 100x40（見える行 12、折り返し幅 62）で確かめる。全角 31 文字 x 12 行が 1 ページになる。
