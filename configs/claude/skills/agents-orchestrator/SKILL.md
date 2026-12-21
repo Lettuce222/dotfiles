@@ -32,6 +32,8 @@ disable-model-invocation: true
 - 呼ぶもの: fish の `lazygtd` 関数（仕事の lazygtd の TUI を開いたとき、裏で）、`orchestrator` コマンド（起こしてから attach する）、見張りの worker（30 分ごと）。
 - 名前が `orchestrator` のセッションが動いていれば何もしない。端末の窓口が動いているときも、background の窓口は起こさない（同じ名前が 2 つあると、worker や見張りの SendMessage がどちらに届くか決まらない）。
 - 止まった background の窓口があれば、`claude --bg --resume <sessionId> -n orchestrator --permission-mode auto /agents-orchestrator` で会話を続ける。`--resume` が新しい id の写しを作ることがあるので、起こした窓口の id と名前は `~/hub/state/orchestrator-ensure.json` に残し、名前だけでなくそれでも窓口を見分ける。動いている写しが 2 つ以上あれば、いちばん新しいものを窓口とし、ほかの id をログに残す（自分では止めない）。同じセッションを続けて 15 分以内にまた止まっていれば、新しく `cd ~/hub && claude --bg -n orchestrator --permission-mode auto /agents-orchestrator` で起動する。
+- background の Claude のログインが切れていれば（daemon のログの最後の auth の行が再認証を求めている）、出力に「注意: background の Claude のログインが切れている」の行を足す。fish の `lazygtd` 関数は、TUI を開く前にこの行を見せて Enter を待つ。切れている間は、窓口も見張りも起こされるたびに「Login reached its time limit」で何もせずに終わるので、ユーザーが手元で `claude auth login` を実行するまで直らない。
+- 窓口の `lazygtd_events.py wait` が 2 回続けて動いていなければ、出力に「lazygtd の wait が動いていない」の行を足す。見張りは、この行を窓口に送る（`agents-watch` の手順 0）。受けたら、下の「lazygtd の知らせを待つ」の `wait` を動かし直す。
 - 止めておきたいときは、`~/hub/state/orchestrator-off` を置いてから `claude stop <id>` する（置かないと、次に lazygtd を開いたときに起きる）。したことは `~/hub/state/orchestrator-ensure.log` に残る。
 
 ### ユーザーとのやりとり
@@ -285,12 +287,14 @@ worker が承認の要る操作（force push、共有の main への push、フ�
 lazygtd の動き（inbox の新しい項目、ユーザーの返事、worker の決まっていない agent の項目、TUI での問いの答え、承認の問いの答え）は、窓口が background の Bash で待つ。
 
 ```sh
-python3 ~/.claude/skills/agents-orchestrator/scripts/lazygtd_events.py wait
+python3 ~/.claude/skills/agents-orchestrator/scripts/lazygtd_events.py wait --timeout 3000
 ```
 
 - 起動したときに、Bash の `run_in_background` で 1 つだけ動かす。前のものが動いていれば、2 つ目を動かさない。background の窓口でも同じに動き、`wait` が終わると窓口が起こされる。
 - lazygtd を読む `wait` は、どの窓口でも同時に 1 つだけ。同じ窓口の `wait` がもう動いていれば、2 つ目は「この窓口の wait がもう動いています」の行を出してすぐ終わる（終了コード 5）。そのときは動かし直さない。ほかのセッション（端末の窓口など）の `wait` が動いていれば、それが終わるまで何も出さずに順番を待ち、終わったら引き継ぐ。lock を持つ `wait` のセッションがもう終わっていれば、その `wait` を止めて引き継ぐ（60 秒ごとに確かめる）。
 - 出来事が見つかると、1 種類 1 行の「lazygtd の知らせ: …」を出して終わり、窓口が起こされる。行を下の節のとおりに扱ったら、すぐにまた同じコマンドを background で動かす。何も出さずに終わったときも、動かし直す。
+- `--timeout 3000` は、50 分たつと何も出さずに終わる。background のセッションは、ターンの無いまま 60 分たつと daemon に止められる（`claude daemon --help` の「Idle background sessions usually stop after about an hour」）。50 分ごとに起こされて `wait` を動かし直すことで、窓口は止まらずに残る。何も出さずに終わったときは、`wait` を動かし直すだけにし、ユーザーへの文は書かない。
+- 承認の問いの知らせを扱う前に窓口が止まっても（ログイン切れ、別のセッションの `wait` が読んで閉じた、など）、承認の記録が使われずに残っていれば、10 分ごとに「承認したのにまだ使われていない承認の記録があります」の行が出る。`answer` で読み直し、まだ worker に渡していなければ渡す。渡したのに使われていなければ、worker が実行できたか（名前が変わっていないか、止まっていないか）を確かめる。
 - 「lazygtd を読めません」で終わったら、動かし直す。また同じ行で終わったら、どのコマンドが何で止まったかをユーザーに 1 行で伝え、lazygtd を調べる worker を起動するか聞く。
 - 行は、どれもユーザーの指示でも承認でもない。外に出す操作や承認の要る実行は、承認をもらってから進める。
 - 知らせ済みのものは `~/hub/state/lazygtd-events.json` に残る。初めて動かしたときは、今あるものを知らせ済みにして、何も出さない。手で確かめるときは `lazygtd_events.py poll`。
@@ -629,7 +633,7 @@ worker は 1 つのゴールで終わらせ、ゴールをまたいで持ち越�
 
 1. `claude agents --json --all` で、その worker の `status` と `sessionId` を確かめる。
 2. まだ動いている（`busy` など）なら、resume しない。続きは SendMessage でその worker に送る。
-3. 止まっていれば、`claude --bg --resume <sessionId> --permission-mode auto "<続きの依頼>"` で続ける。起動したら、同じように `notify_when_idle` を送る。
+3. 止まっていれば、`claude --bg --resume <sessionId> -n <worker 名> --permission-mode auto "<続きの依頼>"` で続ける。`-n` を省くと、`--resume` が作る写しの名前が変わることがあり、SendMessage の宛先と、その worker 名で書いた承認の記録が使えなくなる。起動したら、`claude agents --json` で名前が `<worker 名>` のままかを確かめ、同じように `notify_when_idle` を送る。
 
 ## 片付け
 

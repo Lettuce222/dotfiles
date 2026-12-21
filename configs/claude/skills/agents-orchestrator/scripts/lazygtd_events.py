@@ -16,6 +16,9 @@
 - answer: 実行に結ばれていない問い（kind desk・worker）に、lazygtd で答えがあった（問いごとに 1 回）
 - approval: 実行に結ばれていない承認・送信の確認の問い（kind approval・send）に、lazygtd で答えがあった
   （問いごとに 1 回）。承認なら、TUI が呼んだ lazygtd-approval.py が承認の記録を書いたあと
+- approval（思い出させる）: 知らせた承認（選択肢 1）の記録が、知らせてから 10 分たってもまだ使われずに残って
+  いる（10 分ごとに 1 回、記録が使われるか切れるまで）。知らせを読んだ窓口が、扱う前に止まった・ログインが
+  切れていた・別のセッションが読んで閉じた、などで取りこぼしたときに拾い直すため
 
 状態は ${AGENT_ORCHESTRATOR_HOME:-~/hub}/state/lazygtd-events.json に置く。状態が無いとき（初回）は、
 今あるものをすべて知らせ済みにし、何も出さない。
@@ -74,6 +77,7 @@ EXIT_NO_ANSWER = 4
 EXIT_WAITING = 5
 FAILURES_BEFORE_GIVING_UP = 30
 SESSION_CHECK_SECONDS = 60.0
+REMIND_SECONDS = 10 * 60
 
 Runner = Callable[[List[str]], Tuple[int, str, str]]
 SessionLister = Callable[[], Optional[List[dict]]]
@@ -115,6 +119,18 @@ def approval_record(question: int) -> Optional[dict]:
                 and float(rec.get("expires_at") or 0) > now):
             return rec
     return None
+
+
+def approved_questions(path: Path) -> List[int]:
+    """承認（選択肢 1）の答えがあり、まだ使われていない承認の記録が残っている問いの id。"""
+    marks = ",".join("?" for _ in APPROVALS)
+    with connect_ro(path) as c:
+        rows = c.execute(
+            "SELECT id FROM local_question WHERE answered_at IS NOT NULL AND hidden=0 AND run_id IS NULL"
+            f" AND answer_option=1 AND kind IN ({marks}) ORDER BY id",
+            APPROVALS,
+        ).fetchall()
+    return [int(r[0]) for r in rows if approval_record(int(r[0])) is not None]
 
 
 def db_path() -> Path:
@@ -239,7 +255,7 @@ def forward(run: Runner, item_id: int) -> dict:
 
 
 def empty_state() -> dict:
-    return {"version": 1, "inbox": [], "agent": [], "replies": {}, "answers": [], "approvals": []}
+    return {"version": 1, "inbox": [], "agent": [], "replies": {}, "answers": [], "approvals": [], "reminded": {}}
 
 
 def load_state(path: Path) -> Optional[dict]:
@@ -275,7 +291,7 @@ def locked(path: Path):
 # ---------------------------------------------------------------- 出来事
 
 
-def snapshot(run: Runner, db: Path) -> dict:
+def snapshot(run: Runner, db: Path, now: Optional[float] = None) -> dict:
     """今の lazygtd から、知らせの判定に要るものだけを集める。"""
     items = [it for it in run_json(run, ["list", "--json", "--open"]) if not it.get("archived")]
     inbox = sorted(it["id"] for it in items if it.get("box_id") == "inbox")
@@ -297,7 +313,9 @@ def snapshot(run: Runner, db: Path) -> dict:
                 workers[str(it["id"])] = worker_of(it)
     return {"inbox": inbox, "agent": agent, "replies": replies, "workers": workers,
             "answers": answered_questions(db),
-            "approvals": answered_questions(db, APPROVALS)}
+            "approvals": answered_questions(db, APPROVALS),
+            "unused": approved_questions(db),
+            "at": time.time() if now is None else now}
 
 
 def ids(values) -> str:
@@ -346,12 +364,28 @@ def diff(state: dict, now: dict) -> Tuple[List[str], dict]:
         )
     told = state["approvals"]
     new_approvals = [] if told is None else [q for q in now["approvals"] if q not in told]
+    # 知らせた承認の記録が使われずに残っていれば、REMIND_SECONDS ごとに知らせ直す。記録は 1 度しか使えず、
+    # 使われるか切れると unused から外れるので、実行したあとに 2 度目が出ることはない。
+    at = float(now.get("at") or 0)
+    reminded = {k: float(v) for k, v in (state.get("reminded") or {}).items()}
+    unused = [q for q in now.get("unused") or [] if q in (told or [])]
+    remind = [q for q in unused if q not in new_approvals and at - reminded.get(str(q), 0) >= REMIND_SECONDS]
+    for q in new_approvals + remind:
+        reminded[str(q)] = at
+    reminded = {k: v for k, v in reminded.items() if int(k) in set(unused) | set(new_approvals)}
     if new_approvals:
         lines.append(
             f"lazygtd の知らせ: 承認の問いに答えがありました: {ids(new_approvals)}。"
             "python3 ~/.claude/skills/agents-orchestrator/scripts/lazygtd_events.py answer <問いの ID> の出力だけを使い、"
             "`approved` が true のときだけ承認として、窓口のスキルの決まりのとおりに進めてください"
             f"{NOT_AN_ORDER}。"
+        )
+    if remind:
+        lines.append(
+            f"lazygtd の知らせ: 承認したのにまだ使われていない承認の記録があります: {ids(remind)}。"
+            "前の知らせを取りこぼしたかもしれません。python3 ~/.claude/skills/agents-orchestrator/scripts/lazygtd_events.py "
+            "answer <問いの ID> の出力だけを使い、`approved` が true のときだけ承認として、窓口のスキルの決まりのとおりに"
+            f"進めてください。もう worker に渡していれば、worker が実行できたかを確かめてください{NOT_AN_ORDER}。"
         )
     replies = dict(state["replies"])
     replies.update(now["replies"])
@@ -363,17 +397,18 @@ def diff(state: dict, now: dict) -> Tuple[List[str], dict]:
         "replies": replies,
         "answers": sorted(set(state["answers"]) | set(now["answers"])),
         "approvals": sorted(set(told or []) | set(now["approvals"])),
+        "reminded": reminded,
     }
     return lines, new_state
 
 
 def poll(run: Runner = default_runner, db: Optional[Path] = None, path: Optional[Path] = None,
-         dry_run: bool = False) -> List[str]:
+         dry_run: bool = False, now: Optional[float] = None) -> List[str]:
     db = db or db_path()
     path = path or state_path()
     with locked(path):
         state = load_state(path)
-        now = snapshot(run, db)
+        now = snapshot(run, db, now)
         if state is None:
             # 初回: 今あるものは知らせ済みにする。
             _, new_state = diff(empty_state(), now)
@@ -618,6 +653,9 @@ def main(argv: List[str]) -> int:
                 print(line)
             return 0
         if cmd == "wait":
+            # 窓口のセッションが閉じられたとき（SIGTERM・SIGHUP）も finally を通り、wait.lock の持ち主の記録を消す。
+            for sig in (signal.SIGTERM, signal.SIGHUP):
+                signal.signal(sig, lambda *_: sys.exit(0))
             interval = float(_take(args, "--interval") or 10)
             timeout = float(_take(args, "--timeout") or 0)
             code, lines = wait(interval=interval, timeout=timeout)

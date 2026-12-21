@@ -28,20 +28,31 @@ lazygtd の TUI を開いたとき（fish の lazygtd 関数）、orchestrator �
 lazygtd の知らせを待つ、状況の一覧）をやり直させる。起こしたあとに一覧を読み直して、起きたセッションの
 id と名前を lineage とログに残す。
 
+あわせて、次の 2 つを確かめて行に足す（どちらも窓口が動いていても知らせを受けられない状態）。
+- background の Claude のログイン切れ: daemon のログ（~/.claude/daemon.log、CLAUDE_DAEMON_LOG で変わる）の
+  最後の auth の行が、再認証を求める行（re-auth required、no token found など）なら「注意: …」の行を足す。
+  ログインが切れると、窓口も見張りも、起こされるたびに「Login reached its time limit」で何もせずに終わる
+- 窓口の lazygtd の wait が、2 回続けて確かめても動いていない（state/lazygtd-events.json.wait.lock を誰も
+  持っていない）: 「lazygtd の wait が動いていない」を足す。見張りはこの行を窓口に送り、動かし直させる
+
 同時に呼ばれても 2 つ起こさないよう、state/orchestrator-ensure.lock で 1 つずつにする。したことは state/orchestrator-ensure.log に 1 行ずつ残す。
 
 Usage:
+  ensure_orchestrator.py --check-auth
+      ログインの確かめだけをする。切れていれば「注意: …」の行を出す。終了コードは常に 0
   ensure_orchestrator.py [--print-id] [--dry-run]
       --print-id  動いている（か、起こした）background の窓口の id を標準出力に出す。端末の窓口が動いている、
                   止めてある、などで出せないときは理由を標準エラーに出して終了コード 3
       --dry-run   起こさずに、何をするかだけを出す。--print-id と合わせると、background の窓口が
                   もう動いているときだけ id を出す（動いているかの確かめ）
 
-環境変数: AGENT_ORCHESTRATOR_HOME、AGENT_ORCHESTRATOR_NAME（既定 orchestrator）、CLAUDE（実行ファイル）。
+環境変数: AGENT_ORCHESTRATOR_HOME、AGENT_ORCHESTRATOR_NAME（既定 orchestrator）、CLAUDE（実行ファイル）、
+CLAUDE_DAEMON_LOG（daemon のログ）。
 """
 
 from __future__ import annotations
 
+import datetime as dt
 import fcntl
 import json
 import os
@@ -59,6 +70,11 @@ ID_IN_OUTPUT = re.compile(r"·\s*([0-9a-f]{6,})\s*·")
 # 「note: session <id> is already running in the background, so this started a copy as <id>」
 COPY_IN_OUTPUT = re.compile(r"started a copy as\s+([0-9a-f]{6,})")
 LINEAGE_KEEP = 20
+DAEMON_LOG_TAIL = 256 * 1024
+# daemon のログの auth の行。先に BAD を見る（"no token found" は "token found" を含む）。
+AUTH_BAD = ("re-auth required", "cannot complete OAuth", "no token found")
+AUTH_GOOD = ("refresh succeeded", "token found")
+LOG_STAMP = re.compile(r"^\[([0-9T:\-]+)")
 
 Runner = Callable[[List[str], Path], Tuple[int, str]]
 
@@ -138,6 +154,65 @@ def log(state_dir: Path, line: str) -> None:
             f.write(f"{stamp} {line}\n")
     except OSError:
         pass
+
+
+def daemon_log_path() -> Path:
+    env = os.environ.get("CLAUDE_DAEMON_LOG")
+    return Path(env).expanduser() if env else Path.home() / ".claude" / "daemon.log"
+
+
+def auth_problem(path: Optional[Path] = None) -> Optional[str]:
+    """daemon のログの最後の auth の行が再認証を求めていれば、切れた時刻（ログの UTC）を返す。"""
+    path = path or daemon_log_path()
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, os.SEEK_END)
+            f.seek(max(0, f.tell() - DAEMON_LOG_TAIL))
+            text = f.read().decode("utf-8", "replace")
+    except OSError:
+        return None
+    since = None
+    for line in text.splitlines():
+        if "auth:" not in line:
+            continue
+        if any(b in line for b in AUTH_BAD):
+            if since is None:
+                m = LOG_STAMP.match(line)
+                since = _local_time(m.group(1)) if m else "?"
+        elif any(g in line for g in AUTH_GOOD):
+            since = None
+    return since
+
+
+def _local_time(stamp: str) -> str:
+    """daemon のログの UTC の時刻を、手元の時刻（YYYY-MM-DD HH:MM）にする。"""
+    try:
+        t = dt.datetime.strptime(stamp, "%Y-%m-%dT%H:%M:%S").replace(tzinfo=dt.timezone.utc)
+    except ValueError:
+        return stamp
+    return t.astimezone().strftime("%Y-%m-%d %H:%M")
+
+
+def auth_warning(path: Optional[Path] = None) -> Optional[str]:
+    since = auth_problem(path)
+    if since is None:
+        return None
+    return (f"注意: background の Claude のログインが切れている（daemon のログで {since} から）。"
+            "窓口も見張りも、起こされても何もできない。手元のターミナルで `claude auth login` を実行する")
+
+
+def waiter_running(state_dir: Path) -> bool:
+    """lazygtd_events.py wait が lock（state/lazygtd-events.json.wait.lock）を持っているか。"""
+    path = state_dir / "lazygtd-events.json.wait.lock"
+    if not path.exists():
+        return False
+    with open(path, "a") as f:
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+        fcntl.flock(f, fcntl.LOCK_UN)
+    return False
 
 
 def lineage_of(state: dict) -> List[dict]:
@@ -224,8 +299,16 @@ def remember(state: dict, s: dict, now: float) -> None:
 
 
 def ensure(run: Runner = default_runner, home: Optional[Path] = None, dry_run: bool = False,
-           now: Optional[float] = None, alive=pid_alive) -> Tuple[str, Optional[str]]:
-    """窓口を確かめて、要れば起こす。(したことの 1 行, background の窓口の id か None) を返す。"""
+           now: Optional[float] = None, alive=pid_alive, daemon_log: Optional[Path] = None,
+           waiting=waiter_running) -> Tuple[str, Optional[str]]:
+    """窓口を確かめて、要れば起こす。(したことの行, background の窓口の id か None) を返す。"""
+    line, sid = _ensure(run, home, dry_run, now, alive, waiting)
+    warning = auth_warning(daemon_log)
+    return (f"{line}\n{warning}" if warning else line), sid
+
+
+def _ensure(run: Runner, home: Optional[Path], dry_run: bool, now: Optional[float], alive,
+            waiting) -> Tuple[str, Optional[str]]:
     home = home or hub_home()
     if not home.is_dir():
         home.mkdir(parents=True, exist_ok=True)
@@ -250,10 +333,21 @@ def ensure(run: Runner = default_runner, home: Optional[Path] = None, dry_run: b
                 line += (f"。窓口の写しがほかにも {len(extras)} 個動いている。いちばん新しいものを窓口とする。"
                          "ほかは止める: " + "、".join(f"claude stop {s.get('id')}（名前 {s.get('name')}）" for s in extras))
             seen = sorted(str(s.get("id")) for s in extras)
-            if not dry_run and seen != state.get("extras", []):
-                if extras:
+            changed = False
+            if seen != state.get("extras", []):
+                if extras and not dry_run:
                     log(state_dir, line)
                 state["extras"] = seen
+                changed = True
+            # 窓口が知らせを扱う間は wait が止まっているので、2 回続けて動いていないときだけ知らせる。
+            missing = not waiting(state_dir)
+            if missing and state.get("wait_missing"):
+                line += ("\nlazygtd の wait が動いていない（窓口が lazygtd の知らせを受けられない）。窓口に、"
+                         "lazygtd_events.py wait --timeout 3000 を background の Bash で動かし直すよう送る")
+            if missing != bool(state.get("wait_missing")):
+                state["wait_missing"] = missing
+                changed = True
+            if changed and not dry_run:
                 save_state(state_path, state)
             return line, target.get("id")
         if what == "interactive":
@@ -293,16 +387,24 @@ def main(argv: List[str]) -> int:
     if any(a in ("-h", "--help") for a in argv):
         print(__doc__)
         return 0
-    unknown = [a for a in argv if a not in ("--print-id", "--dry-run")]
+    unknown = [a for a in argv if a not in ("--print-id", "--dry-run", "--check-auth")]
     if unknown:
         print(f"ensure_orchestrator.py: 知らない引数: {' '.join(unknown)}", file=sys.stderr)
         return 2
+    if "--check-auth" in argv:
+        warning = auth_warning()
+        if warning:
+            print(warning)
+        return 0
     line, sid = ensure(dry_run="--dry-run" in argv)
     if "--print-id" in argv:
         if not sid:
             print(line, file=sys.stderr)
             return EXIT_UNAVAILABLE
         print(sid)
+        warning = auth_warning()
+        if warning:
+            print(warning, file=sys.stderr)
         return 0
     print(line)
     return 0

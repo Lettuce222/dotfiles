@@ -440,6 +440,7 @@ git tag -f reviewed origin/main
 - 2026年11月11日: workerにゴール単位で任せて数時間続けさせるようにした。workerは取り消せる判断を推奨で決めて「決めたこと」にまとめ、窓口は急ぎでない知らせを案件にためて「どうなった？」で案件ごとに渡す。見張りは知らせに急ぎかどうかを付ける。
 - 2026年11月30日: 仕事の項目をlazygtdに移し、窓口・worker・見張りはlazygtdのCLIで項目と問いを扱うようにした。窓口への知らせは`lazygtd_events.py`に替え、OrcaのHub (local)（デスク、知らせ、カード）、`cases.py`、`asks.py`、`gtd-lint.py`と`gtd.py`の書き込みを消した。
 - 2026年12月1日: 窓口をbackgroundのセッションとして常駐させた。lazygtdのTUIを開いたときと見張りが`ensure_orchestrator.py`で窓口を起こし、`orchestrator`はattachする。`lazygtd_events.py wait`は同時に1つだけ読むようにした。
+- 2026年12月21日: backgroundのClaudeのログイン切れと、窓口の`wait`の止まりを`ensure_orchestrator.py`が知らせるようにした。窓口は`wait --timeout 3000`でアイドルの60分の停止を避け、使われていない承認の記録は10分ごとに知らせ直す。workerを`--resume`するときは`-n`で名前を保つ。
 
 ## このページを保つ
 

@@ -237,6 +237,8 @@ Claude Code（2.1.322で確認）は、AskUserQuestionの選択肢のpreviewを�
 - `claude`は窓口のディレクトリで、`configs/fish/agent-env.fish`を読んだ子のfishから起動する（`orchestrator --terminal`と同じ環境）
 - 確かめたこと（2026年12月1日、Claude Code 2.1.333）: backgroundのセッションは、ターンを終えたあとでも、`run_in_background`のBashが終わると起こされる。backgroundのセッションにもcross-sessionのSendMessageが届く。AskUserQuestionはbackgroundのセッションでは`PermissionRequest`を通り、`approval-gate.py`が断る（backgroundの窓口にはlazygtdのdeskの問いで聞くよう、workerには「要判断」で報告するよう返す）
 - 承認: `approvals.py`と`approval-gate.py`は窓口を名前で見分けるので、backgroundの窓口でも記録を書け、記録を使える。確認ダイアログは出ず、`approval-gate.py`が断るので、承認はすべてlazygtdのTUIの承認の問いでもらう
+- 窓口がlazygtdの知らせを受けられない状態も確かめて行に足す（2026年12月21日に足した）。daemonのログ（`~/.claude/daemon.log`）の最後のauthの行が再認証を求めていれば「注意: background の Claude のログインが切れている」を足し、fishの`lazygtd`関数は`--check-auth`でTUIを開く前にこれを見せてEnterを待つ。窓口の`wait`が2回続けて動いていなければ（`lazygtd-events.json.wait.lock`を誰もflockで持っていない）「lazygtd の wait が動いていない」を足し、見張りがこれを窓口に送る
+- 見たこと（2026年12月18〜21日、Claude Code 2.1.353）: daemonのOAuthの更新が失敗すると（ログに`headless daemon cannot complete OAuth — run claude auth login`）、backgroundのセッションは起こされるたびに「Login reached its time limit · Please run /login」だけを返してターンを終える。見張りは`/loop`が回り続けても何も読めず、窓口は知らせの`wait`を動かし直せずに止まった。手元で認証し直すと、daemonはkeychainを30秒ごとに読み直して戻る。また、ターンの無いbackgroundのセッションは60分でdaemonに止められる（ログに`bg retire <id>: settled, idle 60m`）。`run_in_background`の`wait`が動いていても止められるので、窓口は`wait --timeout 3000`で50分ごとに起こされて残る
 - テストは`python3 -m unittest configs/claude/tests/test_ensure_orchestrator.py configs/agent/tests/test_orchestrator.py`
 
 ### 仕事の項目（lazygtd）
@@ -261,6 +263,9 @@ Claude Code（2.1.322で確認）は、AskUserQuestionの選択肢のpreviewを�
 - 状態は`~/hub/state/lazygtd-events.json`に置く。初めて動かしたときは、今あるものを知らせ済みにし、何も出さない
 - lazygtdを読む`wait`は同時に1つだけ（`~/hub/state/lazygtd-events.json.wait.lock`をflockで持つ）。2つの`wait`が同時に読むと、出来事が片方にしか出ないため。同じセッションの`wait`がもう動いていれば、2つ目はそのことを1行出してすぐ終わる（終了コード5）。ほかのセッションの`wait`が動いていれば、それが終わるまで順番を待ってから読み始める（端末の窓口を閉じると、backgroundの窓口の`wait`が引き継ぐ）
 - 窓口のセッションが終わっても、`run_in_background`の`wait`は親のシェルごと残り、lockを持ち続けることがある（2026年12月1日に見た）。そのままだと、新しい窓口の`wait`は順番待ちのまま、出来事は終わったセッションの出力に出て消える。そこで、順番を待つ`wait`は60秒ごとに`claude agents --json --all`を読み、lockを持つ`wait`のセッションが一覧に無いか`pid`が無ければ、そのpidが`lazygtd_events.py wait`であることを`ps`で確かめてからSIGTERMで止め、引き継ぐ（`~/hub/state/lazygtd-events.log`に1行残す）。`state`（`done`など）では決めない。`done`でもプロセスが残るセッションがあるため。lockを持つ`wait`も、60秒ごとに自分のセッションが終わっていないか確かめ、終わっていれば次を読まずに何も出さずに終わる
+
+- 承認の思い出させ: 知らせた承認（選択肢1）の記録が、知らせてから10分たっても使われずに残っていれば、10分ごとに「承認したのにまだ使われていない承認の記録があります」を出す（状態の`reminded`に問いごとの時刻を残す）。知らせを出したあとは知らせ済みになるので、読んだ窓口が扱う前に止まる（ログイン切れ）か、別のセッションの`wait`が読んでそのセッションが閉じられると、承認が実行されないまま30分で切れた（2026年12月21日に見た）。記録は1度しか使えず、使われると`approvals/used/`に移るので、実行したあとに2度目は出ない
+- `wait`はSIGTERM・SIGHUPでも`finally`を通り、`wait.lock`の持ち主の記録を消す。flockはプロセスが終われば外れるので、残った記録は害が無いが、読む人を迷わせた
 
 テストは`python3 -m unittest configs/claude/tests/test_lazygtd_events.py`で実行する。
 

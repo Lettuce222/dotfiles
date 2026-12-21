@@ -7,6 +7,7 @@ import importlib.util
 import json
 import os
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -58,7 +59,9 @@ class DecideTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.home = Path(self.tmp.name) / "hub"
-        env = mock.patch.dict(os.environ, {"AGENT_ORCHESTRATOR_NAME": ""})
+        self.daemon_log = Path(self.tmp.name) / "daemon.log"
+        env = mock.patch.dict(os.environ, {"AGENT_ORCHESTRATOR_NAME": "",
+                                           "CLAUDE_DAEMON_LOG": str(self.daemon_log)})
         env.start()
         self.addCleanup(env.stop)
         self.addCleanup(self.tmp.cleanup)
@@ -218,3 +221,54 @@ class DecideTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class AuthAndWaitTest(DecideTest):
+    LOGGED_OUT = (
+        "[2026-12-18T07:40:39.666Z] [supervisor] auth: proactive refresh succeeded\n"
+        "[2026-12-18T16:13:08.837Z] [supervisor] auth: proactive refresh failed, signalling re-auth required\n"
+        "[2026-12-18T16:13:08.839Z] [supervisor] auth: headless daemon cannot complete OAuth — run `claude auth login`\n"
+        "[2026-12-18T21:24:51.313Z] [supervisor] auth: no token found, will re-check keychain every 30s\n"
+    )
+
+    def test_auth_problem_follows_the_last_auth_line(self):
+        self.assertIsNone(ensure_orchestrator.auth_problem(self.daemon_log))  # ログが無い
+        self.daemon_log.write_text(self.LOGGED_OUT)
+        with mock.patch.dict(os.environ, {"TZ": "Asia/Tokyo"}):
+            time.tzset()
+            self.addCleanup(time.tzset)
+            self.assertEqual(ensure_orchestrator.auth_problem(self.daemon_log), "2026-12-19 01:13")
+        with open(self.daemon_log, "a") as f:
+            f.write("[2026-12-21T02:34:36.382Z] [supervisor] auth: token found via keychain re-check\n")
+        self.assertIsNone(ensure_orchestrator.auth_problem(self.daemon_log))
+
+    def test_ensure_adds_the_login_warning(self):
+        self.daemon_log.write_text(self.LOGGED_OUT)
+        fake = FakeClaude([bg(pid=101)])
+        line, sid = self.run_ensure(fake)
+        self.assertEqual(sid, "aaaa1111")
+        self.assertIn("ログインが切れている", line)
+        self.assertIn("claude auth login", line)
+
+    def test_tells_when_the_wait_is_missing_twice_in_a_row(self):
+        fake = FakeClaude([bg(pid=101)])
+        (self.home / "state").mkdir(parents=True)
+
+        def ensure(waiting):
+            return ensure_orchestrator.ensure(run=fake, home=self.home, now=1000.0, alive=alive,
+                                              waiting=lambda _: waiting)[0]
+
+        self.assertNotIn("wait が動いていない", ensure(False))  # 知らせを扱っている途中かもしれない
+        self.assertIn("lazygtd の wait が動いていない", ensure(False))
+        self.assertNotIn("wait が動いていない", ensure(True))
+        self.assertNotIn("wait が動いていない", ensure(False))
+
+    def test_waiter_running_follows_the_wait_lock(self):
+        import fcntl
+        state = self.home / "state"
+        state.mkdir(parents=True)
+        self.assertFalse(ensure_orchestrator.waiter_running(state))
+        with open(state / "lazygtd-events.json.wait.lock", "a") as f:
+            fcntl.flock(f, fcntl.LOCK_EX)
+            self.assertTrue(ensure_orchestrator.waiter_running(state))
+        self.assertFalse(ensure_orchestrator.waiter_running(state))

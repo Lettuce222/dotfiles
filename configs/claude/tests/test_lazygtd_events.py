@@ -243,6 +243,39 @@ class EventsTest(unittest.TestCase):
         self.add_question(4, kind="send", answered=True, option=2)
         self.assertIn("#4。", self.poll(fake)[0])
 
+    def test_an_unused_approval_is_told_again_every_ten_minutes(self):
+        # 知らせを読んだ窓口が扱う前に止まっても、記録が残っていれば拾い直せる
+        with mock.patch.dict(os.environ, {"AGENT_APPROVALS_DIR": str(Path(self.tmp.name) / "approvals")}):
+            fake = FakeLazygtd([])
+            ev.poll(fake, self.db, self.state, now=0)
+            self.add_question(3, kind="approval", answered=True, option=1)
+            self.add_question(4, kind="send", answered=True, option=2)
+            self.write_record(3)
+            self.write_record(4)
+            told = ev.poll(fake, self.db, self.state, now=100)
+            self.assertEqual(len(told), 1)
+            self.assertIn("#3、#4。", told[0])
+            self.assertEqual(ev.poll(fake, self.db, self.state, now=100 + 9 * 60), [])
+            again = ev.poll(fake, self.db, self.state, now=100 + 10 * 60)
+            self.assertEqual(len(again), 1)
+            # 見送った #4 は、記録があっても承認ではないので知らせ直さない
+            self.assertIn("まだ使われていない承認の記録があります: #3。", again[0])
+            self.assertEqual(ev.poll(fake, self.db, self.state, now=100 + 15 * 60), [])
+            self.assertEqual(len(ev.poll(fake, self.db, self.state, now=100 + 20 * 60)), 1)
+            # 記録が使われたら（approvals/used に移る）、もう出さない
+            (Path(self.tmp.name) / "approvals" / "r3-lazygtd.json").unlink()
+            self.assertEqual(ev.poll(fake, self.db, self.state, now=100 + 40 * 60), [])
+            self.assertEqual(json.loads(self.state.read_text())["reminded"], {})
+
+    def test_an_expired_approval_is_not_told_again(self):
+        with mock.patch.dict(os.environ, {"AGENT_APPROVALS_DIR": str(Path(self.tmp.name) / "approvals")}):
+            fake = FakeLazygtd([])
+            ev.poll(fake, self.db, self.state, now=0)
+            self.add_question(3, kind="approval", answered=True, option=1)
+            self.write_record(3, expires=1)
+            self.assertEqual(len(ev.poll(fake, self.db, self.state, now=100)), 1)
+            self.assertEqual(ev.poll(fake, self.db, self.state, now=100 + 30 * 60), [])
+
     def test_record_does_not_approve(self):
         fake = FakeLazygtd([])
         fake.answer_code = (1, "", "lazygtd: 承認は TUI で答えてください（CLI からは 2: 見送るだけを書けます）")

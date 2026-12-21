@@ -20,7 +20,7 @@ description: 窓口（orchestrator）が起動する見張りの worker chore-hu
 
 ## 1 回の手順
 
-0. `python3 ~/.claude/skills/agents-orchestrator/scripts/ensure_orchestrator.py` を実行する（監視時間帯の外でも）。background の窓口が止まっていれば、続けるか起こし直す。出力が「起動した」「続けた」でも、窓口には知らせない（起きた窓口が見張りを確かめる）。「起こせなかった」が 3 回続いたら、手順 6 の知らせに 1 行足す（窓口が止まっていれば、届くのは起きたあと）。
+0. `python3 ~/.claude/skills/agents-orchestrator/scripts/ensure_orchestrator.py` を実行する（監視時間帯の外でも）。background の窓口が止まっていれば、続けるか起こし直す。出力が「起動した」「続けた」でも、窓口には知らせない（起きた窓口が見張りを確かめる）。「起こせなかった」が 3 回続いたら、手順 6 の知らせに 1 行足す（窓口が止まっていれば、届くのは起きたあと）。出力に「lazygtd の wait が動いていない」の行があれば、監視時間帯の外でも、すぐ窓口に「lazygtd の wait が動いていません。`lazygtd_events.py wait --timeout 3000` を background の Bash で動かし直してください」と SendMessage で送る（窓口の会話の中で知らせを扱っている途中なら、窓口は 2 つ目を動かさない）。「注意: background の Claude のログインが切れている」の行は窓口に送らず、手順 6 の知らせと最後の報告にそのまま書く（窓口も同じログインで動いているので、送っても読めない）。
 1. `python3 ~/.claude/skills/agents-watch/scripts/watch.py hours` を実行する。終了コードが 0 でなければ（監視時間帯の外）、何もせずに終わる。
 2. GitHub: `python3 ~/.claude/skills/agents-watch/scripts/watch.py prs` を実行する。新しい出来事が JSON Lines で出る。出たものは、もう記録済み。PR が多いと 1 ページ 5 秒ほどで何ページも読むので、Bash の `timeout` は 600000 にする。
    - `review_request`: 自分が名指しで頼まれたレビュー（チーム・CODEOWNERS 経由は除く）。head が変わるとまた出る

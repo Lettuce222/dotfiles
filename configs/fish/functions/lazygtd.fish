@@ -25,6 +25,13 @@ function lazygtd --description 'lazygtd を開く。TUI なら承認を ~/.claud
         and test -f $ensure; and functions -q agent; and test (agent --which 2>/dev/null) = claude
         python3 $ensure >/dev/null 2>&1 &
         disown
+        # background の Claude のログインが切れていると、窓口も見張りも何もできないまま止まる。
+        # TUI を開く前に見せ、Enter を待つ（TUI が画面を覆うと見えないため）。
+        set -l warning (python3 $ensure --check-auth 2>/dev/null)
+        if test -n "$warning"; and isatty stdin
+            printf '%s\n' $warning >&2
+            read -l -P 'Enter で lazygtd を開く: ' _
+        end
     end
     # 知らないフラグを渡すと TUI が開かなくなるので、lazygtd の --help にあるものだけ足す。
     if test $tui -eq 1
