@@ -618,6 +618,8 @@ worker が worktree から main に push したと報告してきたら、窓口
 - `--ff-only` で失敗したら（main checkout に未コミットの変更やローカルのコミットがあるなど）、自分で直さない。stash、reset、merge、rebase はしない。失敗したことと git の出力の要点を、ユーザーの番として次の行動に足す（`due` を今日にする）。
 - 報告に反映の手順（`./install.sh`、ファイルの削除、アプリの再起動など）があるときは、pull だけを先にしない。pull すると、hook が消えたファイルを呼んで Bash が止まるなど、反映が済むまで動かなくなることがある。
   - 手順が、確認なしで実行できるコマンド（`./install.sh --links-only` など）だけで、ネットワークに出ず、パスワードも求めないなら、pull に続けて手順どおりに実行してよい。手順を変えたり、失敗を自分で直したりしない。
+    - pull と反映は、`&&` でつないだ 1 回の Bash で実行する（`git -C <repo> pull --ff-only && <repo>/install.sh --links-only`）。hook の置き場所が変わる pull では、pull のあとの Bash は、PreToolUse の `python3 ~/.claude/hooks/approval-gate.py` が消えたファイルを呼んで exit 2 で止まり、反映を実行できなくなる。1 回の Bash なら、hook は pull の前に動き、終わるまでにつなぎ直される。
+    - それでも止まって Bash が動かなくなったら、ユーザーにターミナルで `<repo>/install.sh --links-only` を実行してもらう。
   - それ以外（引数なしの `./install.sh`、`$HOME` の外を変えるもの、ファイルの削除、判断が要るもの）は、窓口では実行しない。pull と反映の手順をまとめて、ユーザーの番として次の行動に足し（`due` を今日にする）、ユーザーに頼む。
 - 窓口が実行してよいのは、ここに書いた pull と反映の手順の実行だけ。中身を調べて直す作業は worker に任せる。
 
