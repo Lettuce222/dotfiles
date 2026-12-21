@@ -272,3 +272,26 @@ class AuthAndWaitTest(DecideTest):
             fcntl.flock(f, fcntl.LOCK_EX)
             self.assertTrue(ensure_orchestrator.waiter_running(state))
         self.assertFalse(ensure_orchestrator.waiter_running(state))
+
+
+class LaunchCommandTest(unittest.TestCase):
+    def test_launches_claude_by_name_after_the_agent_env(self):
+        with tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ, {"CLAUDE": ""}):
+            env_file = Path(d) / "agent-env.fish"
+            env_file.write_text("")
+            cmd = ensure_orchestrator.launch_command(["--bg", "-n", "orchestrator"], "/bin/fish", env_file)
+            # 絶対パスでなく名前で呼ぶ（agent-env.fish が足すマシン固有の claude の関数を使う）
+            self.assertEqual(cmd, ["/bin/fish", "--no-config", "-c",
+                                   f"source '{env_file}'; 'claude' '--bg' '-n' 'orchestrator'"])
+
+    def test_lists_sessions_and_runs_without_fish_directly(self):
+        with tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ, {"CLAUDE": "/x/claude"}):
+            env_file = Path(d) / "agent-env.fish"
+            env_file.write_text("")
+            self.assertEqual(ensure_orchestrator.launch_command(["agents", "--json"], "/bin/fish", env_file),
+                             ["/x/claude", "agents", "--json"])
+            self.assertEqual(ensure_orchestrator.launch_command(["--bg"], None, env_file), ["/x/claude", "--bg"])
+            self.assertEqual(ensure_orchestrator.launch_command(["--bg"], "/bin/fish", Path(d) / "none"),
+                             ["/x/claude", "--bg"])
+            self.assertEqual(ensure_orchestrator.launch_command(["--bg"], "/bin/fish", env_file)[3],
+                             f"source '{env_file}'; '/x/claude' '--bg'")

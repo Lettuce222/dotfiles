@@ -92,15 +92,26 @@ def claude_bin() -> str:
     return os.environ.get("CLAUDE") or shutil.which("claude") or "claude"
 
 
+def launch_command(args: List[str], fish: Optional[str], env_file: Path) -> List[str]:
+    """claude を起動するコマンド。
+
+    窓口・worker は daemon の環境で動き、daemon は最初に起こした claude の環境を受け継ぐ。端末で打った
+    claude と同じもの（マシン固有の fish の関数を含む）で起こすため、agent-env.fish を読んだ子の fish で
+    claude を名前で呼ぶ（実行ファイルの絶対パスで呼ぶと、fish の関数を飛ばす）。agent-env.fish は、窓口の
+    ディレクトリの mise・direnv と、マシン固有の関数の置き場所を取り込む。一覧（agents）は読むだけなので
+    直接呼ぶ。
+    CLAUDE を指定したときは、その実行ファイルを使う。
+    """
+    if not fish or not env_file.is_file() or args[:1] == ["agents"]:
+        return [claude_bin(), *args]
+    claude = os.environ.get("CLAUDE") or "claude"
+    quoted = " ".join(_fish_quote(a) for a in [claude, *args])
+    return [fish, "--no-config", "-c", f"source {_fish_quote(str(env_file))}; {quoted}"]
+
+
 def default_runner(args: List[str], cwd: Path) -> Tuple[int, str]:
-    """claude を cwd で動かす。窓口の環境（mise・direnv）は agent-env.fish があれば取り込む。"""
-    env_file = Path.home() / ".config/fish/agent-env.fish"
-    fish = shutil.which("fish")
-    if fish and env_file.is_file() and args[:1] != ["agents"]:
-        quoted = " ".join(_fish_quote(a) for a in [claude_bin(), *args])
-        cmd = [fish, "--no-config", "-c", f"source {_fish_quote(str(env_file))}; {quoted}"]
-    else:
-        cmd = [claude_bin(), *args]
+    """claude を cwd で動かす（launch_command）。"""
+    cmd = launch_command(args, shutil.which("fish"), Path.home() / ".config/fish/agent-env.fish")
     try:
         res = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=60, check=False)
     except (OSError, subprocess.SubprocessError) as e:
