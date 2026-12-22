@@ -6,7 +6,7 @@
 
 - Fish: `configs/fish/**/*.local.fish`（補完はファイル名がコマンド名と一致する必要があるため、`conf.d/*.local.fish`内で読み込む）
 - Fish function: `configs/fish/functions/local/*`
-- `orchestrator` と Claude Code の Bash ツールで独自の `gh` ラッパーを優先する場合は、実行ファイルを含むディレクトリを `AGENT_GH_WRAPPER_DIR` で指定する（`conf.d/*.local.fish` で `set -gx`）。Claude Code では SessionStart の hook（`configs/claude/hooks/gh-wrapper-env.py`）がこの値を読み、Bash ツールの `PATH` の先頭に置く。
+- Claude Code の Bash ツールで独自の `gh` ラッパーを優先する場合は、実行ファイルを含むディレクトリを `AGENT_GH_WRAPPER_DIR` で指定する（`conf.d/*.local.fish` で `set -gx`）。Claude Code では SessionStart の hook（`configs/claude/hooks/gh-wrapper-env.py`）がこの値を読み、Bash ツールの `PATH` の先頭に置く。
 - Claude Code: `configs/claude/settings.local.json`（下の「Claude Codeのuser設定」を参照）
 - mise: `configs/mise/config.toml`（下の「miseの設定」を参照）
 - Gitのglobalのignore: `configs/git/ignore`（下の「Gitのglobalのignore」を参照）
@@ -28,9 +28,8 @@ CLI の導入も必要なら `./install.sh` を実行する。
 fish では `agent --which` で確認し、`agent` で起動する。CLI 固有の引数は
 `agent` にそのまま渡せる。`cw <ghqのリポジトリ名>` は見つけたディレクトリを
 `--add-dir` で追加する。Codex の `--add-dir` は追加の書き込み範囲も指定する。
-`orchestrator` は選択中の CLI を窓口として開く。Claude では background の窓口を起こして attach し、ほかの CLI は今のターミナルで開く。
 「その他」のコマンドは `install.sh` では導入しないので、別途インストールして PATH に追加する。
-`agent` と `orchestrator` から起動できる。追加のリポジトリが必要な場合はそのリポジトリで `agent` を起動する。
+`agent` から起動できる。追加のリポジトリが必要な場合はそのリポジトリで `agent` を起動する。
 
 Claude を選ぶと `configs/claude/CLAUDE.md` と Claude の設定・スキル・hooks を反映する。
 Codex を選ぶと `configs/codex/AGENTS.md` を `${CODEX_HOME:-~/.codex}/AGENTS.md` に配置する。手持ちの指示があればスキップして表示する。
@@ -107,8 +106,13 @@ python3が無いマシンではleafだけで開く。
 
 ## lazygtd
 
+通常の起動では fish は lazygtd に引数をそのまま渡す。エージェントは本体の
+仕事用 DB と同じディレクトリの `agent.json`、または `--agent-config PATH` で選ぶ。
+`--no-agent` は仕事用の設定を読み飛ばす。直接実行に dotfiles は不要。
+実装用 worktree と見張りも本体側で設定する。fish からエージェントを起動する処理はない。
+
 - macOS（Apple Silicon / Intel）、Linux / WSL（x86_64 / aarch64、glibc環境）では、通常の
-  `./install.sh` が [lazygtdのGitHub Releases](https://github.com/Lettuce222/lazygtd/releases)
+  `./install.sh` は `~/.local/bin/lazygtd` が未導入のときだけ [lazygtdのGitHub Releases](https://github.com/Lettuce222/lazygtd/releases)
   から公開済みの最新版を取得する。プレビュー版も対象。タグがない main のビルドは対象外。
   Go・Rust・SQLiteの別途インストールは不要。
 - リリースは認証なしの `releases.atom` から探し、GitHub API は使わない（認証なしの API は
@@ -122,7 +126,7 @@ python3が無いマシンではleafだけで開く。
   `curl`、`python3`、`tar`、`sha256sum` または `shasum` が必要。
 - atom を読めない、配布ファイルがない、もしくは検証失敗の場合、既存の
   lazygtdを上書きしない。ほかのセットアップは続く。
-- lazygtdだけ再試行するには `sh tools/install-lazygtd.sh`。
+- 既存のバイナリも含めて配布版を明示的に導入するには `sh tools/install-lazygtd.sh`。
   `--links-only` と `--dry-run` ではlazygtdのダウンロードを行わない。
 - 動作確認は `~/.local/bin/lazygtd --demo`。
 - Windowsネイティブ（x64 / ARM64）は PowerShell で

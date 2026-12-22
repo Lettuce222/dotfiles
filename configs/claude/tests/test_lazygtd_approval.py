@@ -88,7 +88,7 @@ class RecordTest(unittest.TestCase):
     def question(self, **fields):
         q = {"question": 7, "kind": "approval", "item_id": 12, "run_id": None, "title": "push する",
              "body": "x", "choice": {"id": 1, "label": "承認する"}, "command": "git push --force origin HEAD",
-             "draft_path": None, "draft_sha256": None, "destination": None, "action": None, "token": "ab" * 32}
+             "draft_path": None, "draft_sha256": None, "destination": None, "action": {"type":"bash", "worker":"impl-x"}, "token": "ab" * 32}
         q.update(fields)
         return q
 
@@ -114,17 +114,22 @@ class RecordTest(unittest.TestCase):
     def records(self):
         return [rec for _, rec in approvals.load_all(self.dir)]
 
-    def test_a_bash_approval_writes_an_orchestrator_record_once(self):
+    def test_a_bash_approval_writes_a_scoped_record_once(self):
         code, err = self.run_hook(self.question())
         self.assertEqual(code, 0, err)
         [rec] = self.records()
         self.assertEqual(rec["command"], "git push --force origin HEAD")
-        self.assertEqual((rec["question"], rec["item"], rec["source"], rec["worker"]), (7, 12, "lazygtd", None))
+        self.assertEqual((rec["question"], rec["item"], rec["source"], rec["worker"]), (7, 12, "lazygtd", "impl-x"))
         self.assertIn("#7", rec["note"])
         # 同じ問いでもう 1 件は書かない
         self.assertEqual(self.run_hook(self.question())[0], 0)
         self.assertEqual(len(self.records()), 1)
         self.assertEqual(approvals.for_question(7, self.dir)["id"], rec["id"])
+
+    def test_no_default_recipient(self):
+        for action in (None, {"type": "bash"}, {"type": "bash", "worker": None}):
+            self.assertEqual(self.run_hook(self.question(action=action))[0], 1)
+        self.assertEqual(self.records(), [])
 
     def test_a_worker_approval_is_for_that_worker(self):
         code, err = self.run_hook(self.question(action={"type": "bash", "worker": "impl-x"}))
@@ -132,7 +137,7 @@ class RecordTest(unittest.TestCase):
         self.assertEqual(self.records()[0]["worker"], "impl-x")
 
     def test_a_worker_that_has_not_started_yet_can_be_approved(self):
-        # 窓口は承認のあとに worker を起動するので、まだ居ない名前でも記録を書く（lazygtd の問い #10）
+        # まだ居ない名前でも記録を書く（lazygtd の問い #10）
         send = dict(question=10, kind="send", destination="example.invalid/pr/660", draft_path=str(self.draft),
                     draft_sha256=self.digest, command=f"gh pr edit 660 --repo o/r --body-file {self.draft}",
                     action={"type": "bash", "worker": "chore-roadmap-660-edit"})
@@ -149,7 +154,7 @@ class RecordTest(unittest.TestCase):
         self.assertTrue(approvals.match(rec, "Bash", call)[0])
 
     def test_a_worker_name_must_be_a_name(self):
-        for i, name in enumerate(["", " ", "a b", "x;rm", "-x", "orchestrator", "a" * 65, 3]):
+        for i, name in enumerate(["", " ", "a b", "x;rm", "-x", None, "a" * 65, 3]):
             code, err = self.run_hook(self.question(question=20 + i, action={"type": "bash", "worker": name}))
             self.assertEqual(code, 1, name)
             self.assertIn("action.worker", err)
@@ -183,7 +188,7 @@ class RecordTest(unittest.TestCase):
 
     def test_an_mcp_send_takes_the_draft_as_its_body(self):
         action = {"type": "mcp", "tool": "mcp__slack__send_message", "params": {"channel_id": "C1"},
-                  "body_key": "text", "worker": None}
+                  "body_key": "text", "worker": "impl-x"}
         send = dict(kind="send", destination="#c1", draft_path=str(self.draft), draft_sha256=self.digest,
                     command=None, action=action)
         code, err = self.run_hook(self.question(**send))
@@ -254,7 +259,7 @@ class RecordTest(unittest.TestCase):
         tool = "mcp__plugin_brucke_brucke-atlassian__createConfluenceContent"
         params = {"cloudId": "c1", "parent": {"spaceId": "123"}, "contentType": "page", "title": "議事録",
                   "body": {"format": "markdown"}}
-        action = {"type": "mcp", "tool": tool, "params": params, "body_key": "body.value", "worker": None}
+        action = {"type": "mcp", "tool": tool, "params": params, "body_key": "body.value", "worker": "impl-x"}
         send = dict(kind="send", destination="Confluence", draft_path=str(self.draft), draft_sha256=self.digest,
                     command=None, action=action)
         code, err = self.run_hook(self.question(**send))

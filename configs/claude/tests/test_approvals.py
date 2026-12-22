@@ -1,10 +1,10 @@
-"""窓口の承認の記録（approvals.py）と、それを使う hook（external-post-guard.py、
+"""TUI の承認の記録（approvals.py）と、それを使う hook（external-post-guard.py、
 approval-gate.py）のテスト。
 
 実行: python3 -m unittest configs/claude/tests/test_approvals.py
 
 hook と approvals.py をサブプロセスで呼ぶ。`claude agents --json` は PATH に置いた
-偽の claude が返す。approvals.py add は CLAUDE_CODE_SESSION_ID で呼んだセッションを見る。
+偽の claude が返す。テスト用の承認記録は一時ディレクトリ内だけに作成する。
 """
 
 import hashlib
@@ -22,7 +22,11 @@ GUARD = HOOKS / "external-post-guard.py"
 GATE = HOOKS / "approval-gate.py"
 APPROVALS = HOOKS / "approvals.py"
 
-ORCH = "sess-orchestrator"
+sys.path.insert(0, str(HOOKS))
+import approvals
+sys.path.pop(0)
+
+ORCH = "sess-orchestrator"  # A legacy display name must confer no privileges.
 WORKER = "sess-worker"
 OTHER_WORKER = "sess-other-worker"
 INTERACTIVE = "sess-interactive"
@@ -54,7 +58,7 @@ class ApprovalTest(unittest.TestCase):
         fake.write_text(f"#!/bin/sh\ncat '{agents}'\n")
         fake.chmod(0o755)
         self.env = {
-            **{k: v for k, v in os.environ.items() if k not in ("AGENT_ORCHESTRATOR_NAME", "CLAUDE_CODE_SESSION_ID")},
+            **{k: v for k, v in os.environ.items() if not k.startswith("LAZYGTD_") and k != "CLAUDE_CODE_SESSION_ID"},
             "AGENT_APPROVALS_DIR": str(self.dir),
             "PATH": f"{bindir}{os.pathsep}{os.environ['PATH']}",
         }
@@ -66,14 +70,25 @@ class ApprovalTest(unittest.TestCase):
 
     # --- helpers ---
 
-    def add(self, *args, writer=ORCH):
-        return subprocess.run(
-            [sys.executable, str(APPROVALS), "add", *args],
-            env={**self.env, "CLAUDE_CODE_SESSION_ID": writer},
-            capture_output=True,
-            text=True,
-            check=False,
-        )
+    def add(self, kind, *args):
+        """Build fixtures through the same constructors as the TUI hook."""
+        fields = dict(zip(args[::2], args[1::2]))
+        worker = fields.get("--worker", "impl-x-z")
+        ttl = int(fields.get("--ttl", approvals.DEFAULT_TTL))
+        note = fields.get("--note", "")
+        try:
+            if kind == "bash":
+                records = [approvals.bash_record(fields["--command"], ttl, note, worker)]
+            elif kind == "plan":
+                records = approvals.plan_records(fields["--file"], note, worker)
+            else:
+                self.assertEqual(kind, "mcp")
+                records = [approvals.mcp_record(fields["--tool"], json.loads(fields.get("--params", "{}")),
+                                                fields.get("--body-file"), fields.get("--body-key"), ttl, note, worker)]
+        except ValueError as error:
+            return subprocess.CompletedProcess(args, 2, "", str(error))
+        paths = [str(approvals.save(record, self.dir)) for record in records]
+        return subprocess.CompletedProcess(args, 0, "\n".join(paths), "")
 
     def approve(self, *args):
         r = self.add(*args)
@@ -91,7 +106,7 @@ class ApprovalTest(unittest.TestCase):
             check=False,
         )
 
-    def hook(self, tool_input, tool_name="Bash", session=ORCH):
+    def hook(self, tool_input, tool_name="Bash", session=OTHER_WORKER):
         return self.run_hook(GUARD, [], tool_input, tool_name, session)
 
     def gate(self, mode, tool_input, tool_name="Bash", session=WORKER):
@@ -151,7 +166,7 @@ class ApprovalTest(unittest.TestCase):
         self.approve("bash", "--command", "gh pr ready 12")
         r = self.hook({"command": "gh pr ready 12"}, session=WORKER)
         self.assertEqual(self.decision(r), "ask")
-        self.assertIn("窓口", r.stdout)
+        self.assertIn("worker", r.stdout)
         self.assertEqual(len(self.records()), 1)
 
     def test_text_rules_still_block_approved_commands(self):
@@ -304,64 +319,46 @@ class ApprovalTest(unittest.TestCase):
         self.assertEqual(self.gate("pre", self.page_input(), tool_name=self.CONFLUENCE).stdout, "")
         self.assertEqual(self.decision(self.hook(self.page_input(), tool_name=self.CONFLUENCE, session=WORKER)), "allow")
 
-    # --- 記録を書けるのは窓口だけ ---
-
-    def test_only_the_orchestrator_can_write_records(self):
-        for writer in (WORKER, INTERACTIVE, "sess-unknown"):
-            r = self.add("bash", "--command", "gh pr ready 12", writer=writer)
-            self.assertEqual(r.returncode, 3, writer)
-            self.assertIn("窓口", r.stderr)
-        r = subprocess.run(
-            [sys.executable, str(APPROVALS), "add", "bash", "--command", "gh pr ready 12"],
-            env=self.env,  # CLAUDE_CODE_SESSION_ID が無い（Claude Code の外）
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        self.assertEqual(r.returncode, 3)
+    def test_no_session_can_issue_approvals_via_cli(self):
+        for writer in (WORKER, INTERACTIVE, ORCH, BG_ORCH, ""):
+            r = subprocess.run([sys.executable, str(APPROVALS), "add", "bash", "--command", "example"],
+                               env={**self.env, "CLAUDE_CODE_SESSION_ID": writer}, capture_output=True)
+            self.assertNotEqual(r.returncode, 0)
         self.assertEqual(self.records(), [])
 
-    def test_worker_name_must_be_a_worker_name(self):
-        for name in ("orchestrator", "a b", "", "-x"):
-            r = self.add("bash", "--command", "git push --force", "--worker", name)
-            self.assertEqual(r.returncode, 2, name)
-        self.assertEqual(self.records(), [])
-        # まだ起動していない worker の記録も書ける（窓口は承認のあとに起動する）
-        r = self.add("bash", "--command", "git push --force", "--worker", "impl-not-started-yet")
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual([json.loads(p.read_text())["worker"] for p in self.records()], ["impl-not-started-yet"])
+    def test_unscoped_legacy_approval_cannot_be_used(self):
+        rec = approvals.bash_record("example")
+        approvals.save(rec, self.dir)
+        for session in (WORKER, BG_ORCH, ORCH, INTERACTIVE):
+            self.assertNotEqual(self.permission(self.gate("permission", {"command": "example"}, session=session)), "allow")
+        self.assertEqual(len(self.records()), 1)
 
-    def test_gate_denies_record_writes_outside_the_orchestrator(self):
+    def test_gate_denies_record_writes_in_every_session(self):
         cmds = [
             "python3 ~/.claude/hooks/approvals.py add bash --command 'git push --force'",
             "cp x.json ~/hub/state/approvals/x.json",
             f"cp x.json {self.dir}/x.json",
         ]
         for cmd in cmds:
-            for session in (WORKER, INTERACTIVE):
+            for session in (WORKER, INTERACTIVE, ORCH, BG_ORCH):
                 self.assertEqual(self.decision(self.gate("pre", {"command": cmd}, session=session)), "deny", cmd)
         write = {"file_path": str(self.dir / "x.json"), "content": "{}"}
         self.assertEqual(self.decision(self.gate("pre", write, tool_name="Write", session=WORKER)), "deny")
-        # 窓口では止めない。worker が記録を list するのも止めない
-        r = self.gate("pre", {"command": cmds[0]}, session=ORCH)
-        self.assertEqual((r.returncode, r.stdout), (0, ""))
         r = self.gate("pre", {"command": "python3 ~/.claude/hooks/approvals.py list"}, session=WORKER)
         self.assertEqual((r.returncode, r.stdout), (0, ""))
         other = {"file_path": str(Path(self.tmp.name) / "notes.md"), "content": "x"}
         r = self.gate("pre", other, tool_name="Write", session=WORKER)
         self.assertEqual((r.returncode, r.stdout), (0, ""))
 
-    def test_gate_denies_answering_lazygtd_questions_outside_the_orchestrator(self):
+    def test_gate_denies_answering_lazygtd_questions_in_every_session(self):
         answers = ("lazygtd questions 12 1",
                    "lazygtd --db /tmp/t.sqlite3 questions '12' 2",
                    "lazygtd question-reply 12 'そうしてください'",
                    "lazygtd question-reason 12 まだ",
                    "python3 ~/.claude/skills/agents-orchestrator/scripts/lazygtd_events.py record 12 1")
         for command in answers:
-            for session in (WORKER, INTERACTIVE):
+            for session in (WORKER, INTERACTIVE, ORCH, BG_ORCH):
                 self.assertEqual(self.decision(self.gate("pre", {"command": command}, session=session)), "deny", (command, session))
-            r = self.gate("pre", {"command": command}, session=ORCH)
-            self.assertEqual((r.returncode, r.stdout), (0, ""), command)
         for command in ("lazygtd questions",
                         "lazygtd question-import /tmp/q.json",
                         "lazygtd show 12 --with conversation",
@@ -375,12 +372,12 @@ class ApprovalTest(unittest.TestCase):
         r = self.gate("permission", {"command": "git push --force origin HEAD"})
         self.assertEqual(self.permission(r), "deny")
         message = json.loads(r.stdout)["hookSpecificOutput"]["decision"]["message"]
-        self.assertIn("要判断", message)
-        self.assertIn("窓口", message)
+        self.assertIn("作業報告", message)
+        self.assertNotIn("SendMessage", message)
         self.assertIn("git push --force origin HEAD", message)
-        self.assertIn("1 文字も変えずに実行し直して", message)
+        self.assertNotIn("orchestrator", message)
 
-    def test_orchestrator_and_interactive_sessions_keep_the_dialog(self):
+    def test_interactive_sessions_keep_the_dialog(self):
         for session in (ORCH, INTERACTIVE, "sess-unknown"):
             r = self.gate("permission", {"command": "git push --force origin HEAD"}, session=session)
             self.assertIsNone(self.permission(r), session)
@@ -412,7 +409,7 @@ class ApprovalTest(unittest.TestCase):
         self.assertEqual(self.permission(other), "deny")
         self.assertEqual(len(self.records()), 1)
 
-    def test_orchestrator_record_is_not_for_workers(self):
+    def test_other_workers_record_is_not_for_this_worker(self):
         cmd = "git push --force origin HEAD"
         self.approve("bash", "--command", cmd)
         self.assertEqual(self.permission(self.gate("permission", {"command": cmd})), "deny")
@@ -440,10 +437,10 @@ class ApprovalTest(unittest.TestCase):
         self.assertEqual(self.decision(self.hook({"command": cmd}, session=WORKER)), "ask")
         self.assertEqual(self.permission(self.gate("permission", {"command": cmd})), "deny")
 
-    def test_old_thread_option_and_record_still_work(self):
-        # 名前を変える前の --thread と、"thread" の key で書かれた記録も通す
+    def test_old_thread_record_still_works(self):
+        # 名前を変える前の"thread" の key で書かれた記録も通す
         cmd = "git push --force origin HEAD"
-        path = self.approve("bash", "--command", cmd, "--thread", WORKER_NAME)
+        path = self.approve("bash", "--command", cmd, "--worker", WORKER_NAME)
         rec = json.loads(path.read_text())
         self.assertEqual(rec["worker"], WORKER_NAME)
         self.assertNotIn("thread", rec)
@@ -546,32 +543,30 @@ class ApprovalTest(unittest.TestCase):
 
     # --- lazygtd の承認 ---
 
-    def test_background_orchestrator_dialog_turns_into_a_denial_with_the_lazygtd_way(self):
-        cmd = "git push --force origin HEAD"
-        r = self.gate("permission", {"command": cmd}, session=BG_ORCH)
-        self.assertEqual(self.permission(r), "deny")
-        self.assertIn("lazygtd に承認の問いを出し", json.loads(r.stdout)["hookSpecificOutput"]["decision"]["message"])
-        # 窓口が端末で動いていれば、今までどおりダイアログを出す
-        self.assertIsNone(self.permission(self.gate("permission", {"command": cmd}, session=ORCH)))
-        # 記録があれば background の窓口でも通る
-        self.approve("bash", "--command", cmd)
-        self.assertEqual(self.permission(self.gate("permission", {"command": cmd}, session=BG_ORCH)), "allow")
+    def test_legacy_name_does_not_grant_privileges(self):
+        self.env["AGENT_ORCHESTRATOR_NAME"] = WORKER_NAME
+        for session in (BG_ORCH, WORKER):
+            r = self.gate("permission", {"command": "example"}, session=session)
+            self.assertEqual(self.permission(r), "deny")
+            self.assertNotIn("orchestrator", r.stdout)
 
-    def test_ask_user_question_in_the_background_points_to_lazygtd(self):
-        # background のセッションでは AskUserQuestion も PermissionRequest を通り、答える人がいない
-        ask = {"questions": [{"question": "どちらにしますか", "header": "試験",
-                              "options": [{"label": "A", "description": "a"}, {"label": "B", "description": "b"}],
-                              "multiSelect": False}]}
-        r = self.gate("permission", ask, tool_name="AskUserQuestion", session=BG_ORCH)
-        self.assertEqual(self.permission(r), "deny")
-        message = json.loads(r.stdout)["hookSpecificOutput"]["decision"]["message"]
-        self.assertIn("lazygtd の desk の問い", message)
-        self.assertNotIn("1 文字も変えずに", message)
-        r = self.gate("permission", ask, tool_name="AskUserQuestion", session=WORKER)
-        self.assertEqual(self.permission(r), "deny")
-        self.assertIn("「要判断」", json.loads(r.stdout)["hookSpecificOutput"]["decision"]["message"])
-        # 端末の窓口では今までどおりダイアログを出す
-        self.assertIsNone(self.permission(self.gate("permission", ask, tool_name="AskUserQuestion", session=ORCH)))
+    def test_managed_worker_defers_without_allowing_or_consuming_a_record(self):
+        self.env["LAZYGTD_WORKER_HOOKS"] = "1"
+        call = {"command": "example"}
+        self.assertEqual(self.permission(self.gate("permission", call)), "deny")
+        self.env.update(LAZYGTD_ITEM="1", LAZYGTD_RUN="2", LAZYGTD_DB=str(self.dir / "test.db"))
+        self.approve("bash", "--command", "example", "--worker", WORKER_NAME)
+        self.assertIsNone(self.permission(self.gate("permission", call)))
+        self.assertEqual(len(self.records()), 1)
+        self.assertEqual(self.decision(self.gate("pre", {"command": "lazygtd questions 1 1"})), "deny")
+        self.assertEqual(self.decision(self.gate("pre", {"command": "approvals.py add bash"})), "deny")
+
+    def test_background_questions_stop_with_a_report(self):
+        for session in (WORKER, BG_ORCH):
+            r = self.gate("permission", {}, tool_name="AskUserQuestion", session=session)
+            self.assertEqual(self.permission(r), "deny")
+            self.assertIn("作業報告", r.stdout)
+        self.assertIsNone(self.permission(self.gate("permission", {}, tool_name="AskUserQuestion", session=ORCH)))
 
     def test_no_session_runs_the_tui_approval_hook(self):
         for cmd in (
@@ -589,14 +584,17 @@ class ApprovalTest(unittest.TestCase):
         ):
             self.assertEqual(self.gate("pre", {"command": cmd}, session=WORKER).stdout.strip(), "", cmd)
 
-    def test_only_the_orchestrator_imports_approval_and_send_questions(self):
+    def test_only_named_worker_can_request_its_own_approval(self):
         root = Path(self.tmp.name)
         for kind in ("approval", "send", "worker"):
             (root / f"{kind}.json").write_text(json.dumps({"kind": kind, "title": "x", "body": "x"}))
         for kind in ("approval", "send"):
             cmd = f"lazygtd question-import {root / (kind + '.json')}"
             self.assertEqual(self.decision(self.gate("pre", {"command": cmd})), "deny", kind)
-            self.assertEqual(self.gate("pre", {"command": cmd}, session=ORCH).stdout.strip(), "")
+            self.assertEqual(self.decision(self.gate("pre", {"command": cmd}, session=ORCH)), "deny")
+            (root / f"{kind}.json").write_text(json.dumps({"kind": kind, "action": {"worker": WORKER_NAME}}))
+            self.assertEqual(self.gate("pre", {"command": cmd}).stdout.strip(), "")
+            self.assertEqual(self.decision(self.gate("pre", {"command": cmd}, session=OTHER_WORKER)), "deny")
         worker_question = f"lazygtd question-import {root / 'worker.json'}"
         self.assertEqual(self.gate("pre", {"command": worker_question}).stdout.strip(), "")
 
@@ -611,8 +609,9 @@ class ApprovalTest(unittest.TestCase):
 
         def imported(name, **question):
             path = root / f"{name}.json"
+            question.setdefault("action", {"type": "bash"})["worker"] = WORKER_NAME
             path.write_text(json.dumps({"kind": "approval", "title": "x", "body": "x", **question}))
-            r = self.gate("pre", {"command": f"lazygtd question-import {path}"}, session=ORCH)
+            r = self.gate("pre", {"command": f"lazygtd question-import {path}"}, session=WORKER)
             return self.decision(r) if r.stdout.strip() else None
 
         self.assertEqual(imported("no-draft", command=pr, action={"type": "bash", "worker": "w-1"}), "deny")
@@ -625,7 +624,7 @@ class ApprovalTest(unittest.TestCase):
         self.assertIsNone(imported("with-draft", command=pr, draft_path=str(body), draft_sha256="0"))
         self.assertIsNone(imported("no-body", command="gh pr ready 3 --repo o/r"))
         self.assertIsNone(imported("mcp", action={"type": "mcp", "tool": "mcp__x__y", "params": {}}))
-        r = self.gate("pre", {"command": f"lazygtd question-import {root / 'no-draft.json'}"}, session=ORCH)
+        r = self.gate("pre", {"command": f"lazygtd question-import {root / 'no-draft.json'}"}, session=WORKER)
         self.assertIn("draft_path", json.loads(r.stdout)["hookSpecificOutput"]["permissionDecisionReason"])
 
     # --- 計画: 多くの呼び出しを 1 つの承認で ---
@@ -708,7 +707,6 @@ class ApprovalTest(unittest.TestCase):
 
     def test_worker_cannot_write_plan_records(self):
         plan = self.write_plan(1)
-        self.assertEqual(self.add("plan", "--file", str(plan), writer=WORKER).returncode, 3)
         r = self.gate("pre", {"command": f"python3 ~/.claude/hooks/approvals.py add plan --file {plan}"})
         self.assertEqual(self.decision(r), "deny")
 
@@ -720,11 +718,11 @@ class ApprovalTest(unittest.TestCase):
 
         def imported(name, draft):
             path = root / f"{name}.json"
-            q = {"kind": "send", "title": "x", "body": "x", "destination": "2 件", "action": {"type": "plan", "worker": None}}
+            q = {"kind": "send", "title": "x", "body": "x", "destination": "2 件", "action": {"type": "plan", "worker": WORKER_NAME}}
             if draft:
                 q.update(draft_path=str(draft), draft_sha256="0")
             path.write_text(json.dumps(q))
-            r = self.gate("pre", {"command": f"lazygtd question-import {path}"}, session=ORCH)
+            r = self.gate("pre", {"command": f"lazygtd question-import {path}"}, session=WORKER)
             return self.decision(r) if r.stdout.strip() else None
 
         self.assertIsNone(imported("good", good))

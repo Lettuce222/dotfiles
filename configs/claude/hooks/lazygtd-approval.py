@@ -1,36 +1,34 @@
 #!/usr/bin/env python3
 """on_approval of the lazygtd TUI: turn an approval given there into a record.
 
-The orchestrator puts an approval to the user as a lazygtd question of kind
+A named worker asks the user through a lazygtd question of kind
 `approval` (run a command) or `send` (send a draft), with the whole command,
 the draft and an `action` object. When the user reads it to the end in the
 TUI and approves, lazygtd runs this file (`lazygtd --on-approval <this>`) with
 the question as JSON on standard input. This file writes the one-shot record
 of approvals.py from that question, exactly as it was shown, so the call it
-describes runs once without a dialog (orchestrator) or a refusal (worker).
+describes can run once for that worker.
 
 The question's `action`:
 
-  {"type": "bash", "worker": null | "<worker name>"}
+  {"type": "bash", "worker": "<worker name>"}
       Runs the question's `command`. A draft, if any, must be the only body
       file the command reads (--body-file and the like).
   {"type": "mcp", "tool": "mcp__…", "params": {…}, "body_key": "text",
-   "worker": null | "<worker name>"}
+   "worker": "<worker name>"}
       Calls the MCP tool with `params` and, if the question has a draft, the
       draft as the `body_key` argument. `body_key` may be a dotted path into
       nested objects; params then holds the rest of them:
         {"params": {"cloudId": "…", "body": {"format": "markdown"}}, "body_key": "body.value"}
       approves body {"format": "markdown", "value": <draft>} (approvals.py).
 
-  {"type": "plan", "worker": null | "<worker name>"}
+  {"type": "plan", "worker": "<worker name>"}
       Approves every MCP call of the plan file given as the question's draft
       (approvals.py, "plans"): one one-shot record per call, so the user
       approves many calls (join and post to many channels) in one question.
       The draft's sha256 ties the records to the plan the user read.
 
-  Without `action`, a question with a command is {"type": "bash", "worker": null}.
-  `worker` null means the orchestrator runs it. A worker name need not be
-  running yet: the orchestrator may start that worker after the approval.
+  An explicit action.worker is required.
 
 The record is written only when this runs from the lazygtd TUI a person is
 using. The process tree is checked, the way asks.py once checked that an
@@ -215,16 +213,12 @@ def build_records(question):
         raise Refused("問いの ID がありません")
     action = question.get("action")
     command = question.get("command")
-    if action is None:
-        action = {"type": "bash", "worker": None}
     if not isinstance(action, dict):
         raise Refused("action は object です")
     worker = action.get("worker")
-    if worker is not None:
-        # まだ起動していない worker でもよい（窓口は承認のあとに起動する）。
-        error = approvals.worker_name_error(worker)
-        if error:
-            raise Refused(f"action.worker: {error}")
+    error = approvals.worker_name_error(worker)
+    if error:
+        raise Refused(f"action.worker: {error}")
     draft = question.get("draft_path")
     digest = question.get("draft_sha256")
     if draft is not None:

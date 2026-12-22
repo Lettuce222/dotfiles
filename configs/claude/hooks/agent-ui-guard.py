@@ -2,7 +2,7 @@
 """Claude Code PreToolUse hook (Bash): keep agents off the buttons people press.
 
 A person approves an operation by pressing a button: an answer in the
-orchestrator's dialog, a question in the lazygtd TUI. An agent that could
+Claude permission dialog, a question in the lazygtd TUI. An agent that could
 press those buttons, or type into the session that asks, could approve its
 own operation. This hook stops the commands that do that, in every session:
 
@@ -38,7 +38,7 @@ Code, so lazygtd-approval.py would take it for a person's terminal.
 When a command is stopped, a one-shot approval for this exact call and this
 session (approvals.py) lets it through once, as for gh writes. Without one the
 hook asks: a person sees the dialog in an interactive session, and in a worker
-approval-gate.py turns the dialog into "report it to the orchestrator".
+approval-gate.py defers to the injected lazygtd hook or denies the request.
 approval-gate.py leaves these calls to this hook, so the two never take the
 same record.
 

@@ -278,7 +278,19 @@ class InstallLinksOnlyTest(InstallTestCase):
             'printf "%s\\n" \'mkdir -p "$HOME/.local/bin"\' \'ln -s /usr/bin/true "$HOME/.local/bin/codex"\'\n'
         )
 
+        tools = self.repo / "tools"
+        tools.mkdir()
+        (tools / "install-lazygtd.sh").write_text(
+            'mkdir -p "$HOME/.local/bin"\n'
+            'touch "$HOME/.local/bin/lazygtd"\n'
+            'chmod +x "$HOME/.local/bin/lazygtd"\n'
+            f'echo install-lazygtd >> {shlex.quote(str(self.log))}\n'
+        )
         self.run_install(platform="Linux", agent="codex")
+        self.assertEqual(self.installer_calls().count("install-lazygtd"), 1)
+        # A second full setup must leave an independently managed binary alone.
+        self.run_install(platform="Linux", agent="codex")
+        self.assertEqual(self.installer_calls().count("install-lazygtd"), 1)
 
         self.assertTrue((self.home / ".local/bin/codex").is_file())
         self.assertFalse((self.home / ".claude").exists())

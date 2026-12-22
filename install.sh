@@ -109,7 +109,7 @@ usage() {
 Usage: ./install.sh [--links-only] [--dry-run]
 
   (no options)  Full setup: Homebrew, fish, login shell, symlinks, mise, apps,
-                macOS defaults and the latest published lazygtd release.
+                macOS defaults and the latest lazygtd release if missing.
   --links-only  Place symlinks for the selected agent and generate settings.
                 Never installs anything or asks for a password.
                 Prints one line per change.
@@ -904,7 +904,10 @@ fish -c '
         install_udev_gothic_nf
     end
     install_mise
-    sh "$DOTFILES_DIR/tools/install-lazygtd.sh"; or echo "lazygtd installation skipped; other setup continues." >&2
+    # A separately installed build may already use a newer database format.
+    if not test -x "$HOME/.local/bin/lazygtd"
+        sh "$DOTFILES_DIR/tools/install-lazygtd.sh"; or echo "lazygtd installation skipped; other setup continues." >&2
+    end
     install_agent_cli; or exit 1
     install_textlint
     if test "$platform" = Darwin

@@ -19,9 +19,8 @@ When the prose passes:
   - if the call is `gh pr create|merge --repo Lettuce222/lazygtd`, which the
     owner lets agents run without approval (lazygtd_fast_lane.py), return
     "allow" without using any approval record;
-  - if the orchestrator recorded a one-shot approval for exactly this call
-    and for this session (approvals.py: the orchestrator itself, or the
-    worker named in the record), consume it and return permissionDecision
+  - if the TUI recorded a one-shot approval for this exact call and
+    this named worker, consume it and return permissionDecision
     "allow";
   - otherwise return "ask" so the user reviews the operation first. The
     reason shown in the dialog carries the destination (the gh command with
@@ -426,7 +425,7 @@ def main(argv=None):
 
     record, why = take_approval(data)
     if record:
-        decide("allow", "窓口で承認済みの操作です: " + (record.get("note") or record.get("id", "")))
+        decide("allow", "TUI で承認済みの操作です: " + (record.get("note") or record.get("id", "")))
         return 0
 
     reason = ask_reason(destination, body)

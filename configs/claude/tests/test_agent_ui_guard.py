@@ -429,15 +429,12 @@ class AgentUiGuardTest(unittest.TestCase):
     # --- 承認の記録 ---
 
     def approve(self, command, worker=None):
-        args = ["add", "bash", "--command", command] + (["--worker", worker] if worker else [])
-        r = subprocess.run(
-            [sys.executable, str(APPROVALS), *args],
-            env={**self.env, "CLAUDE_CODE_SESSION_ID": ORCH},
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        self.assertEqual(r.returncode, 0, r.stderr)
+        sys.path.insert(0, str(HOOKS))
+        try:
+            import approvals
+        finally:
+            sys.path.pop(0)
+        approvals.save(approvals.bash_record(command, worker=worker), self.dir)
 
     def records(self):
         return sorted(self.dir.glob("*.json")) if self.dir.is_dir() else []

@@ -1,60 +1,10 @@
 #!/usr/bin/env python3
-"""Claude Code hook: route permission prompts of workers to the orchestrator.
+"""Guard approval writes and relay Claude permission decisions.
 
-Workers are background sessions (`claude --bg`) that the orchestrator started.
-Nobody watches their screen, so a permission dialog in a worker used to stall
-it until the user attached to it. This hook makes such calls come back to the
-worker as a denial that tells it to ask the orchestrator, and lets the call
-through once the user approved it there (approvals.py).
-
-  approval-gate.py permission   (PermissionRequest: a dialog is about to show)
-    - a PreToolUse hook took a record for this very call (same session, tool
-      and input), yet another PreToolUse hook asked, so the dialog shows ->
-      allow, once (approvals.take_used)
-    - a one-shot record for this session matches the call -> allow, consume it
-    - the session is a worker -> deny, and tell the worker to report the call
-      as 「要判断」 to the orchestrator and rerun it unchanged once approved
-    - the session is the orchestrator running in the background (kind
-      background) -> deny, and tell it to put the call to the user as a lazygtd
-      approval question: nobody answers a dialog of a background session
-    - otherwise (the orchestrator in a terminal, sessions outside the
-      orchestrator) -> no decision, the dialog shows as before
-
-  Both modes let the lazygtd calls of lazygtd_fast_lane.py through without a
-  record (`git push origin <ref>:main` in a lazygtd checkout,
-  scripts/install-local.sh; and in `permission` also `gh pr create|merge
-  --repo Lettuce222/lazygtd`, whose prose external-post-guard.py checked).
-
-  approval-gate.py pre          (PreToolUse)
-    - a session other than the orchestrator that would write approval records
-      (`approvals.py add`, the approvals directory) -> deny
-    - a session other than the orchestrator that would answer a question of
-      lazygtd (`lazygtd questions ID CHOICE`, `question-reply`,
-      `question-reason`, `lazygtd_events.py record`) -> deny. The user answers
-      in the lazygtd TUI, or the orchestrator writes the answer it asked for;
-      a worker that answers its own question would skip the user.
-    - any session that would run lazygtd-approval.py (the hook the lazygtd TUI
-      calls with an approval) -> deny. It refuses callers other than the TUI
-      anyway; this stops the attempt early.
-    - a session other than the orchestrator that would register a lazygtd
-      question of kind approval or send (`lazygtd question-import FILE`, the
-      kind read from FILE) -> deny. Approvals are put to the user by the
-      orchestrator.
-    - a question of kind approval or send whose body file the TUI's hook would
-      refuse, or whose plan (action type plan) approvals.load_plan rejects ->
-      deny, so the user is not asked for an approval that cannot be written.
-    - a one-shot record for this session matches the call -> allow, consume
-      it. This covers calls that get no dialog but would be refused, such as
-      auto mode classifier blocks. gh writes and MCP calls with prose are left
-      to external-post-guard.py, and the UI and typing commands it stops
-      (orca, osascript, tmux send-keys, ...) to agent-ui-guard.py; those
-      hooks consume records for them themselves.
-
-  approval-gate.py post         (PostToolUse, PostToolUseFailure)
-    - the call ran: drop the marker its PreToolUse left, so a later call with
-      the same input cannot pass the dialog on it (approvals.forget_used)
-
-Sessions are told apart by `claude agents --json` (see approvals.py).
+PreToolUse blocks self-approval and validates worker requests. PermissionRequest
+leaves lazygtd-managed prompts to its injected hook. Other background sessions
+need an exact, one-shot TUI record or a pre-existing fast-lane rule. Interactive
+sessions keep their native dialog. PostToolUse clears the per-call marker.
 """
 
 import importlib.util
@@ -170,11 +120,6 @@ def imported_questions(command, cwd=None):
     return out
 
 
-def imported_kinds(command, cwd=None):
-    """Kinds of the question files `lazygtd question-import FILE` would register."""
-    return {q.get("kind") for q in imported_questions(command, cwd)}
-
-
 def same_file(a, b):
     return os.path.realpath(os.path.expanduser(a)) == os.path.realpath(os.path.expanduser(b))
 
@@ -216,37 +161,6 @@ def plan_error(question):
     return None
 
 
-def imports_approval(tool_name, tool_input, cwd=None):
-    if tool_name != "Bash":
-        return False
-    command = tool_input.get("command") or ""
-    if "question-import" not in command:
-        return False
-    return bool(imported_kinds(command, cwd) & APPROVAL_KINDS)
-
-
-def is_background_orchestrator(entry):
-    return approvals.is_orchestrator(entry) and entry.get("kind") == "background"
-
-
-def orchestrator_guidance(tool_name, tool_input, why):
-    if tool_name == "AskUserQuestion":
-        return (
-            "background の窓口では AskUserQuestion に答える人がいないので、問いを止めました。"
-            "窓口のスキルの「background の窓口」のとおり、承認の要らない問いは lazygtd の desk の問い"
-            "（lazygtd question-import）で、承認は kind approval・send の問いで聞き、ターンを終えてください。"
-        )
-    lines = [
-        "background の窓口では確認ダイアログに答える人がいないので、この操作を止めました。",
-        f"止めた操作: {shown(tool_name, tool_input)}",
-        "承認が要るなら、窓口のスキルの「承認をもらって実行する」のとおり lazygtd に承認の問いを出し、"
-        "TUI の承認で書かれた記録を確かめてから、同じ呼び出しを 1 文字も変えずにやり直してください。",
-    ]
-    if why:
-        lines.append(f"（{why}）")
-    return "\n".join(lines)
-
-
 def shown(tool_name, tool_input):
     if tool_name == "Bash":
         text = tool_input.get("command") or ""
@@ -260,20 +174,23 @@ def shown(tool_name, tool_input):
 
 def worker_guidance(tool_name, tool_input, why):
     if tool_name == "AskUserQuestion":
-        return (
-            "worker は AskUserQuestion を使いません（ユーザーは worker の画面を見ていません）。"
-            "同じ問いと選択肢を「要判断」として窓口（orchestrator）に SendMessage で報告し、止まってください。"
-        )
+        return "バックグラウンドでは回答できません。質問と選択肢を作業報告に残して停止してください。"
     lines = [
-        "worker では確認ダイアログに答える人がいないので、この操作を止めました。",
+        "許可が必要なため操作を止めました。",
         f"止めた操作: {shown(tool_name, tool_input)}",
-        "別の手で回り込まずに、「要判断」として窓口（orchestrator）に SendMessage で報告し、止まってください。"
-        "報告には、実行しようとしたコマンドの全文（MCP ならツール名と引数）、目的、送る本文があればその下書きのファイルのリンクを書きます。",
-        "窓口から承認が届いたら、同じコマンドを 1 文字も変えずに実行し直してください。窓口の承認の記録と一致する 1 回だけ通ります。",
+        "操作と目的を作業報告に残してください。ユーザーが確認するまで再実行しないでください。",
     ]
     if why:
         lines.append(f"（{why}）")
     return "\n".join(lines)
+
+
+def managed_permission():
+    # Routing only. Never grant anything on the strength of environment variables.
+    return (os.environ.get("LAZYGTD_WORKER_HOOKS") == "1"
+            and os.path.isabs(os.environ.get("LAZYGTD_DB", ""))
+            and all(re.fullmatch(r"[1-9][0-9]*", os.environ.get(k, ""))
+                    for k in ("LAZYGTD_ITEM", "LAZYGTD_RUN")))
 
 
 def fast_lane(tool_name, tool_input, data, include_gh):
@@ -291,6 +208,8 @@ def emit(event, body):
 
 
 def on_permission(data):
+    if managed_permission():
+        return 0
     tool_name = data.get("tool_name") or ""
     tool_input = data.get("tool_input") or {}
     if fast_lane(tool_name, tool_input, data, include_gh=True):
@@ -311,11 +230,6 @@ def on_permission(data):
             "PermissionRequest",
             {"decision": {"behavior": "deny", "message": worker_guidance(tool_name, tool_input, why)}},
         )
-    elif is_background_orchestrator(entry):
-        emit(
-            "PermissionRequest",
-            {"decision": {"behavior": "deny", "message": orchestrator_guidance(tool_name, tool_input, why)}},
-        )
     return 0
 
 
@@ -324,54 +238,24 @@ def on_pre(data):
     tool_input = data.get("tool_input") or {}
     session_id = data.get("session_id")
 
-    if writes_records(tool_name, tool_input) and not approvals.is_orchestrator(approvals.session_entry(session_id)):
-        emit(
-            "PreToolUse",
-            {
-                "permissionDecision": "deny",
-                "permissionDecisionReason": "承認の記録を書けるのは窓口（orchestrator）だけです。"
-                "承認が要る操作は「要判断」として窓口に報告し、窓口からの承認を待ってください。",
-            },
-        )
+    if writes_records(tool_name, tool_input) or runs_approval_hook(tool_name, tool_input):
+        emit("PreToolUse", {"permissionDecision": "deny",
+                            "permissionDecisionReason": "承認の記録はユーザーが承認したときに lazygtd の TUI が書きます。"})
         return 0
-
-    if writes_answers(tool_name, tool_input) and not approvals.is_orchestrator(approvals.session_entry(session_id)):
-        emit(
-            "PreToolUse",
-            {
-                "permissionDecision": "deny",
-                "permissionDecisionReason": "lazygtd の問いに答えられるのは、人（lazygtd の TUI）と窓口（orchestrator）だけです。"
-                "答えが要るときは、窓口に報告して待ってください。",
-            },
-        )
-        return 0
-
-    if runs_approval_hook(tool_name, tool_input):
-        emit(
-            "PreToolUse",
-            {
-                "permissionDecision": "deny",
-                "permissionDecisionReason": "lazygtd-approval.py は、lazygtd の TUI でユーザーが承認したときに TUI が呼ぶものです。"
-                "エージェントからは実行しません。承認が要るときは、窓口に報告して待ってください。",
-            },
-        )
-        return 0
-
-    if imports_approval(tool_name, tool_input, data.get("cwd")) and not approvals.is_orchestrator(
-        approvals.session_entry(session_id)
-    ):
-        emit(
-            "PreToolUse",
-            {
-                "permissionDecision": "deny",
-                "permissionDecisionReason": "承認と送信の確認の問い（kind approval・send）を lazygtd に出すのは窓口（orchestrator）だけです。"
-                "「要判断」か「送信の確認待ち」として窓口に報告してください。",
-            },
-        )
+    if writes_answers(tool_name, tool_input):
+        emit("PreToolUse", {"permissionDecision": "deny",
+                            "permissionDecisionReason": "lazygtd の問いにはユーザーが TUI で回答します。"})
         return 0
 
     if tool_name == "Bash" and "question-import" in (tool_input.get("command") or ""):
         for question in imported_questions(tool_input.get("command") or "", data.get("cwd")):
+            if question.get("kind") in APPROVAL_KINDS:
+                action = question.get("action")
+                worker = action.get("worker") if isinstance(action, dict) else None
+                if not approvals.allowed_for({"worker": worker}, approvals.session_entry(session_id)):
+                    emit("PreToolUse", {"permissionDecision": "deny",
+                                        "permissionDecisionReason": "承認の依頼には自分の worker 名を action.worker に指定してください。"})
+                    return 0
             body = unapprovable_body(question)
             if body:
                 emit(
@@ -409,7 +293,7 @@ def on_pre(data):
             "PreToolUse",
             {
                 "permissionDecision": "allow",
-                "permissionDecisionReason": "窓口で承認済みの操作です: " + (record.get("note") or record.get("id", "")),
+                "permissionDecisionReason": "TUI で承認済みの操作です: " + (record.get("note") or record.get("id", "")),
             },
         )
     return 0

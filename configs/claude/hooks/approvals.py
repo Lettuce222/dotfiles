@@ -1,62 +1,9 @@
 #!/usr/bin/env python3
-"""One-shot approvals for operations the user approved in the orchestrator.
+"""One-shot approvals issued by the optional lazygtd TUI hook.
 
-The orchestrator writes one record per approved operation right after the user
-approves it (AskUserQuestion). external-post-guard.py and approval-gate.py
-then let exactly that operation run without a permission prompt, once, before
-the record expires.
-
-Records live in ~/hub/state/approvals/<id>.json (AGENT_APPROVALS_DIR, or
-$AGENT_ORCHESTRATOR_HOME/state/approvals). A record is honored only when:
-
-  - it has not expired (default 30 minutes),
-  - the call matches it exactly:
-      Bash: the whole command string (surrounding whitespace aside), and every
-            body file the command reads (--body-file, -F key=@file, --input)
-            still has the hash it had when the record was written;
-      MCP:  the tool name, every non-prose top-level field, and the hash of
-            the prose (Slack text, comment body, ...) taken from the draft
-            (a record without a draft matches only calls without prose).
-            The body key may be a dotted path into nested objects, such as
-            `body.value` (Confluence: body {"format": ..., "value": <prose>})
-            or `fields.description` (Jira editJiraIssue). One of its parts
-            must be a prose key. The string at the path is matched by hash,
-            and the call with that string taken out must equal params
-            exactly (params holds the rest of the nested object, such as
-            {"body": {"format": "markdown"}}; a missing container is {}),
-  - the call comes from the session the record is for. The hook's
-    session_id is looked up in `claude agents --json`:
-      a record without --worker is for the orchestrator (the entry named
-        "orchestrator", AGENT_ORCHESTRATOR_NAME);
-      a record with --worker <name> is for that background worker only, so
-        a worker can run an operation the user approved in the orchestrator
-        without a dialog nobody would answer.
-
-A matching record is deleted before the call runs, so it works once. When a
-PreToolUse hook took it, the PermissionRequest of that same call (shown anyway
-when another PreToolUse hook answered "ask") is allowed through a short-lived
-marker for the session, tool and exact input; see take_used.
-
-Only the orchestrator writes records: `add` refuses unless the calling
-session (CLAUDE_CODE_SESSION_ID) is the orchestrator, and approval-gate.py
-denies tool calls from other sessions that would write records. Workers run as
-the same user, so these checks catch mistakes; they are not a sandbox.
-
-Records are also written by lazygtd-approval.py, the hook the lazygtd TUI
-calls when the user approves a question of kind approval or send there. Those
-records carry `question` (the lazygtd question ID) and `source: "lazygtd"`.
-
-CLI (run by the orchestrator):
-  approvals.py add bash --command '<exact command>' [--worker NAME] [--ttl SECONDS] [--note TEXT]
-  approvals.py add mcp --tool <tool name> --params '<json of the other fields>'
-                       [--body-file <draft> [--body-key text | body.value]] [--worker NAME] [--ttl] [--note]
-  approvals.py add plan --file <plan.json> [--worker NAME] [--note TEXT]
-      One record per call of the plan (see "plans" below).
-  approvals.py plan <plan.json>
-      Check a plan and print its sha256 and the list for the question body.
-  approvals.py list
-  approvals.py show --question N
-      The unused record written for lazygtd question N, as JSON; exit 4 when there is none.
+Records are scoped to one named background worker. Unscoped legacy records
+are never accepted. No CLI command can issue a record. Use list, show
+--question N or plan FILE to inspect records and validate a plan.
 """
 
 import argparse
@@ -81,8 +28,7 @@ def approvals_dir():
     explicit = os.environ.get("AGENT_APPROVALS_DIR")
     if explicit:
         return Path(explicit).expanduser()
-    home = os.environ.get("AGENT_ORCHESTRATOR_HOME") or "~/hub"
-    return Path(home).expanduser() / "state" / "approvals"
+    return Path.home() / "hub" / "state" / "approvals"
 
 
 def normalize(text):
@@ -416,10 +362,6 @@ def match_nested(rec, tool_input, path):
 # --- sessions --------------------------------------------------------------
 
 
-def orchestrator_name():
-    return os.environ.get("AGENT_ORCHESTRATOR_NAME") or "orchestrator"
-
-
 def agents(include_stopped=False):
     """Entries of `claude agents --json` (empty when claude is unavailable)."""
     claude = shutil.which("claude")
@@ -450,25 +392,14 @@ def session_name(session_id):
     return entry.get("name") if entry else None
 
 
-def is_orchestrator(entry):
-    return bool(entry) and entry.get("name") == orchestrator_name()
-
-
 def is_worker(entry):
-    """A background session other than the orchestrator: a worker it started."""
-    return (
-        bool(entry)
-        and entry.get("kind") == "background"
-        and entry.get("name") not in (None, "", orchestrator_name())
-    )
+    return bool(entry) and entry.get("kind") == "background"
 
 
 def allowed_for(rec, entry):
-    """Whether the session described by entry may use the record."""
-    worker = rec.get("worker") or rec.get("thread")  # "thread": records written before the rename
-    if worker:
-        return is_worker(entry) and entry.get("name") == worker
-    return is_orchestrator(entry)
+    """An exact, named worker is required even for older records."""
+    worker = rec.get("worker") or rec.get("thread")
+    return worker_name_error(worker) is None and is_worker(entry) and entry.get("name") == worker
 
 
 def take(tool_name, tool_input, session_id, directory=None, now=None, pre_tool_use=False):
@@ -492,7 +423,7 @@ def take(tool_name, tool_input, session_id, directory=None, now=None, pre_tool_u
     entry = session_entry(session_id)
     mine = [(p, r) for p, r in candidates if allowed_for(r, entry)]
     if not mine:
-        return None, "承認の記録は、窓口か記録に書いた worker のセッションでだけ使えます"
+        return None, "承認の記録は、記録に書いた worker のセッションでだけ使えます"
     for path, rec in mine:
         try:
             path.unlink()
@@ -597,26 +528,13 @@ def has_records(directory=None):
     return any(True for _ in load_all(directory))
 
 
-def writer_is_orchestrator():
-    """`add` is run by the orchestrator's Bash, which sets CLAUDE_CODE_SESSION_ID."""
-    return is_orchestrator(session_entry(os.environ.get("CLAUDE_CODE_SESSION_ID")))
-
-
 WORKER_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 
 
 def worker_name_error(name):
-    """Why name cannot be the worker of a record, or None.
-
-    The worker need not exist yet: the orchestrator often asks for the approval
-    first and starts the worker that runs it afterwards. A record for a name no
-    session has is unused and expires, and only a background session with that
-    name can take it (allowed_for), so the name's form is all that is checked.
-    """
+    """Only explicitly named background sessions may use records."""
     if not isinstance(name, str) or not WORKER_NAME.fullmatch(name):
         return f"worker の名前の形ではありません: {name!r}（英数字・.・_・- の 64 文字まで）"
-    if name == orchestrator_name():
-        return f"worker に窓口の名前は書けません: {name}（窓口の記録は worker を書かない）"
     return None
 
 
@@ -624,32 +542,8 @@ def worker_name_error(name):
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(prog="approvals.py", description="窓口で承認した操作を 1 回だけ通す記録")
+    ap = argparse.ArgumentParser(prog="approvals.py", description="TUI で承認した操作を 1 回だけ通す記録")
     sub = ap.add_subparsers(dest="cmd", required=True)
-
-    add = sub.add_parser("add")
-    kinds = add.add_subparsers(dest="kind", required=True)
-    for name in ("bash", "mcp", "plan"):
-        p = kinds.add_parser(name)
-        if name != "plan":  # a plan's records live plan_ttl(calls)
-            p.add_argument("--ttl", type=int, default=DEFAULT_TTL, help="有効な秒数（既定 1800）")
-        p.add_argument("--note", default="", help="何を承認したか（ダイアログの代わりに記録に残す）")
-        p.add_argument(
-            "--worker",
-            "--thread",  # 名前を変える前の書き方。動いている窓口が古い決まりで書いても通す
-            dest="worker",
-            default=None,
-            help="この記録を使える worker の名前（付けなければ窓口だけ）",
-        )
-        if name == "bash":
-            p.add_argument("--command", required=True, help="実行するコマンドそのもの")
-        elif name == "plan":
-            p.add_argument("--file", required=True, help="計画のファイル（呼び出しごとに 1 件の記録を書く）")
-        else:
-            p.add_argument("--tool", required=True, help="MCP のツール名（mcp__…）")
-            p.add_argument("--params", default="{}", help="本文以外の引数の JSON")
-            p.add_argument("--body-file", default=None, help="本文の下書き（本文の無い呼び出しでは付けない）")
-            p.add_argument("--body-key", default=None, help="本文を入れる key（text、body など）か、入れ子の道（body.value など）")
 
     sub.add_parser("list")
     show = sub.add_parser("show")
@@ -671,32 +565,6 @@ def main(argv=None):
             return 4
         print(json.dumps(rec, ensure_ascii=False))
         return 0
-
-    if not writer_is_orchestrator():
-        print("approvals.py: 承認の記録を書けるのは窓口（orchestrator）のセッションだけです", file=sys.stderr)
-        return 3
-    error = worker_name_error(args.worker) if args.worker is not None else None
-    if error:
-        print(f"approvals.py: {error}", file=sys.stderr)
-        return 2
-    try:
-        if args.kind == "bash":
-            recs = [bash_record(args.command, args.ttl, args.note, args.worker)]
-        elif args.kind == "plan":
-            recs = plan_records(args.file, args.note, args.worker)
-        else:
-            recs = [
-                mcp_record(
-                    args.tool, json.loads(args.params), args.body_file, args.body_key, args.ttl, args.note, args.worker
-                )
-            ]
-    except ValueError as e:
-        print(f"approvals.py: {e}", file=sys.stderr)
-        return 2
-    for rec in recs:
-        print(save(rec))
-    return 0
-
 
 def check_plan(path):
     """`plan FILE`: check a plan (shape, and the prose rules of external-post-guard.py

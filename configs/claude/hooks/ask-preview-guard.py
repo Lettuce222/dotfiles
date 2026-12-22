@@ -66,12 +66,12 @@ BACK_REFERENCE = re.compile(
 ADVICE = (
     "ユーザーは問いのダイアログだけで本文を読む（上のチャットは流れていくので参照させない）。"
     "長い本文は `ask-preview-guard.py --pages <下書き>` でページに分け、ページごとに選択肢の "
-    "preview に載せる（agents-orchestrator の「承認をもらって実行する」の 1）。"
+    "preview に載せる。"
     "本文を切ったり縮めたりして 1 つの preview に押し込まない。"
 )
 BACK_ADVICE = (
     "問いの文・header・選択肢の label と説明で、上の返事やそれまでの会話を参照させない。"
-    "要る中身は preview に載せる（agents-orchestrator の「承認をもらって実行する」の 1）。"
+    "要る中身は preview に載せる。"
 )
 
 
