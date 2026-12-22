@@ -44,7 +44,7 @@ dotfiles/
 │   ├── ghostty/          ターミナル
 │   ├── git/ gh/ lazygit/ Git まわり
 │   ├── mise/             CLI ツールの一覧（fzf、rg、gh、tmux、python …）
-│   ├── textlint/         agent の hook が使う textlint のルールと npm 依存
+│   ├── textlint/         agent の hook が使う textlint のルールと依存定義
 │   ├── hammerspoon/      ウィンドウ配置（macOS）
 │   ├── karabiner/        キー配置（macOS）
 │   ├── wezterm/          ターミナル（macOS・Windows）
@@ -314,7 +314,7 @@ AstroNvim v5のテンプレートから作った設定。`~/.config/nvim`へsyml
 | ファイル | 役割 |
 | --- | --- |
 | `configs/textlint/.textlintrc.json` | AIの書く日本語向けのルール2つ（`preset-ai-writing`、`preset-ai-words-ja`） |
-| `configs/textlint/package.json`、`configs/textlint/package-lock.json` | npm依存。`install.sh`が`npm ci`で入れる。入っていないマシンではhookは何もしない |
+| `configs/textlint/package.json`、`configs/textlint/package-lock.json` | 依存バージョンを固定する。`install.sh` がこの2ファイルを `~/.local/share/textlint/` にコピーし、そこで `npm ci` を実行する |
 
 ### `configs/hammerspoon/`
 

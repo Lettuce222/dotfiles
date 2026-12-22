@@ -34,7 +34,7 @@ configs/hammerspoon/layouts.yml
 # Karabiner - automatic backups
 configs/karabiner/automatic_backups/
 
-# textlint - npm packages (installed by install.sh)
+# Legacy textlint installations in older checkouts
 configs/textlint/node_modules/
 
 # Python bytecode (tests under configs/)

@@ -60,9 +60,10 @@ hook scriptの配置（`configs/claude/hooks/`）と発火設定（`configs/clau
 
 `textlint-markdown.sh`はClaude Codeの`PostToolUse`（`Write|Edit`）で、書き込まれた`*.md`をtextlintにかける。指摘があればexit 2でagentへ返し、書き直させる。
 
-- ルール設定とnpm依存: `configs/textlint/`（`~/.config/textlint`へsymlink）
-- npm依存のinstall: `install.sh`の`install_textlint`（`npm ci`）
-- 未installの機械ではhookは何もしない
+- ルールと依存バージョンは `configs/textlint/` に置き、`~/.config/textlint` からリンクする。
+- `install.sh` が `package.json` と `package-lock.json` を `~/.local/share/textlint/` にコピーし、そこで `npm ci` を実行する。`--links-only` ではインストールしない。
+- Claude の hook は新しい場所を優先し、未移行の環境では以前の `~/.config/textlint/node_modules/` も探す。どちらにもなければ検査をスキップする。
+- Codex などから直接検査するときは `~/.local/share/textlint/node_modules/.bin/textlint --config ~/.config/textlint/.textlintrc.json FILE.md` を使う。
 
 `textlint-mcp.sh`はClaude Codeの`PreToolUse`（全MCP tool）で、tool inputのうち本文らしいkey（`body`、`description`、`comment`、`text`など）の日本語をtextlintにかける。指摘があればexit 2で送信を止める。特定のserviceやtool名には依存させない。コードが入る`content`は対象外にする。`CLAUDE.md`の「まず.mdに下書きする」ルールを機械的に担保するためのhook。
 

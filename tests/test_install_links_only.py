@@ -53,6 +53,13 @@ class InstallTestCase(unittest.TestCase):
         (configs / "hammerspoon").mkdir()
         shutil.copy(INSTALL_SH, repo / "install.sh")
 
+    def make_textlint_config(self):
+        config = self.repo / "configs/textlint"
+        config.mkdir()
+        for name in ("package.json", "package-lock.json"):
+            (config / name).write_text("{}\n")
+        return config
+
     def make_stubs(self):
         self.bin = self.tmp / "bin"
         self.bin.mkdir()
@@ -269,7 +276,7 @@ class InstallLinksOnlyTest(InstallTestCase):
     def test_full_linux_setup_installs_codex_without_macos_tools(self):
         fish = shlex.quote(shutil.which("fish"))
         (self.bin / "fish").write_text(f'#!/bin/sh\nexec {fish} --no-config "$@"\n')
-        (self.repo / "configs" / "textlint").mkdir()
+        self.make_textlint_config()
         curl = self.bin / "curl"
         curl.write_text(
             '#!/bin/sh\n'
@@ -298,6 +305,26 @@ class InstallLinksOnlyTest(InstallTestCase):
         self.assertIn("https://chatgpt.com/codex/install.sh", calls)
         self.assertNotIn("brew ", calls)
         self.assertNotIn("defaults ", calls)
+
+    @unittest.skipUnless(shutil.which("fish"), "fish が要る")
+    def test_textlint_installs_outside_the_checkout_for_both_agents(self):
+        config = self.make_textlint_config()
+        data = self.home / ".local/share/textlint"
+        fish = shlex.quote(shutil.which("fish"))
+        (self.bin / "fish").write_text(f'#!/bin/sh\nexec {fish} --no-config "$@"\n')
+        for agent in ("codex", "claude"):
+            with self.subTest(agent=agent):
+                (self.bin / agent).symlink_to("/usr/bin/true")
+                (config / "package-lock.json").write_text(json.dumps({"name": agent}))
+                self.run_install("--links-only", agent=agent)
+                self.assertNotIn("npm ci", self.installer_calls())
+                self.run_install(platform="Linux", agent=agent)
+                self.assertIn(f"mise exec -C {self.home} -- env -C {data} npm ci", self.installer_calls())
+                self.assertEqual(self.link(".config/textlint"), str(config))
+                for name in ("package.json", "package-lock.json"):
+                    self.assertEqual((data / name).read_bytes(), (config / name).read_bytes())
+                self.assertFalse((config / "node_modules").exists())
+                self.log.write_text("")
 
     def test_linux_links_codex_assets_without_touching_claude(self):
         assets = self.repo / "configs" / "agent"
@@ -402,7 +429,7 @@ class InstallLinksOnlyTest(InstallTestCase):
         if fish is None:
             self.skipTest("fish が要る")
         (self.bin / "fish").write_text(f'#!/bin/sh\nexec {shlex.quote(fish)} --no-config "$@"\n')
-        (self.repo / "configs" / "textlint").mkdir()
+        self.make_textlint_config()
         r = self.run_install(platform="Linux", tty_input="3\naider;false\naider-chat\n")
         self.assertIn("use a single command name", r.stderr)
         self.assertIn("aider-chat is not installed automatically", r.stdout)

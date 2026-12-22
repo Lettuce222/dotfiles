@@ -781,10 +781,14 @@ fish -c '
     function install_textlint
         # Packages for the agent textlint hook (configs/claude/hooks/textlint-markdown.sh)
         echo "Installing textlint packages..."
-        # npm ci --prefix misreads the lockfile, so run it inside the directory.
+        # ~/.config/textlint points into the checkout. Keep npm output outside it.
+        set -l data "$HOME/.local/share/textlint"
+        mkdir -p "$data"; or return 1
+        cp "$HOME/.config/textlint/package.json" "$HOME/.config/textlint/package-lock.json" "$data/"; or return 1
         # Skip the audit and funding notices: the remaining advisories wait on
         # textlint upstream, and `npm audit` in that directory still shows them.
-        mise exec -C ~/.config/textlint -- npm ci --no-audit --no-fund
+        # Resolve Node at home so mise does not load the copied package.json as config.
+        mise exec -C "$HOME" -- env -C "$data" npm ci --no-audit --no-fund
     end
 
     function install_agent_cli
@@ -909,7 +913,7 @@ fish -c '
         sh "$DOTFILES_DIR/tools/install-lazygtd.sh"; or echo "lazygtd installation skipped; other setup continues." >&2
     end
     install_agent_cli; or exit 1
-    install_textlint
+    install_textlint; or exit 1
     if test "$platform" = Darwin
         install_apps
         configure_macos

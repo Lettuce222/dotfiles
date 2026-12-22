@@ -5,7 +5,9 @@
 set -u
 
 textlint_dir="$HOME/.config/textlint"
-textlint="$textlint_dir/node_modules/.bin/textlint"
+textlint="$HOME/.local/share/textlint/node_modules/.bin/textlint"
+# Keep existing installations working until their next full setup.
+[ -x "$textlint" ] || textlint="$textlint_dir/node_modules/.bin/textlint"
 
 # Skip silently until install.sh has installed the npm packages.
 [ -x "$textlint" ] || exit 0
