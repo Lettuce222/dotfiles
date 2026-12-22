@@ -20,5 +20,5 @@
 # Example: Custom functions
 # function project_setup
 #     cd ~/projects/example
-#     tmuxinator start example
+#     git status
 # end

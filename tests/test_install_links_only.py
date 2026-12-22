@@ -391,6 +391,30 @@ class InstallLinksOnlyTest(InstallTestCase):
         self.assertTrue((claude / "agents-worker").is_symlink())
         self.assertEqual(sorted(p.name for p in codex.iterdir()), ["local", "mine"])
 
+    def test_prunes_only_dangling_links_to_removed_config_and_hook_sources(self):
+        config = self.home / ".config"
+        hooks = self.home / ".claude/hooks"
+        config.mkdir()
+        hooks.mkdir(parents=True)
+        retired = [config / name for name in ("ghostty", "tmux")]
+        for link in retired:
+            link.symlink_to(self.repo / "configs" / link.name)
+        hook = hooks / "update-tmux-window-title.sh"
+        hook.symlink_to(self.repo / "configs/claude/hooks" / hook.name)
+        (config / "orca").symlink_to(self.home / "elsewhere")
+        (config / "other").symlink_to(self.repo / "configs/other")
+        (hooks / "clear-tmux-window-title.sh").write_text("mine")
+        before = self.snapshot()
+        self.assertIn("remove", self.run_install("--dry-run", agent="codex").stdout)
+        self.assertEqual(self.snapshot(), before)
+        self.run_install("--links-only", agent="codex")
+        for link in [*retired, hook]:
+            self.assertFalse(link.is_symlink())
+        self.assertTrue((config / "orca").is_symlink())
+        self.assertTrue((config / "other").is_symlink())
+        self.assertEqual((hooks / "clear-tmux-window-title.sh").read_text(), "mine")
+        self.assertEqual(self.run_install("--links-only", agent="codex").stdout, "変更なし\n")
+
     def test_codex_selection_migrates_existing_claude_links_only(self):
         configs = self.repo / "configs"
         claude = self.home / ".claude"

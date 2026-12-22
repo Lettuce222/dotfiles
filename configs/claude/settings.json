@@ -46,29 +46,6 @@
     "defaultMode": "auto"
   },
   "hooks": {
-    "UserPromptSubmit": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "~/.claude/hooks/update-tmux-window-title.sh 🟡",
-            "timeout": 3
-          }
-        ]
-      }
-    ],
-    "Notification": [
-      {
-        "matcher": "permission_prompt",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "~/.claude/hooks/update-tmux-window-title.sh 🔴",
-            "timeout": 3
-          }
-        ]
-      }
-    ],
     "PreToolUse": [
       {
         "matcher": "mcp__.*",
@@ -173,17 +150,6 @@
         ]
       }
     ],
-    "Stop": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "~/.claude/hooks/update-tmux-window-title.sh 🟢",
-            "timeout": 3
-          }
-        ]
-      }
-    ],
     "SessionStart": [
       {
         "hooks": [
@@ -191,17 +157,6 @@
             "type": "command",
             "command": "python3 ~/.claude/hooks/gh-wrapper-env.py",
             "timeout": 15
-          }
-        ]
-      }
-    ],
-    "SessionEnd": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "~/.claude/hooks/clear-tmux-window-title.sh",
-            "timeout": 3
           }
         ]
       }

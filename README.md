@@ -38,11 +38,10 @@ fish で `agent` を実行すると起動し、`agent --which` で選択を確�
 - fish: シェル
 - git: バージョン管理
 - gh: GitHub CLI
-- ghostty: ターミナル
+- WezTerm でターミナルを開く
 - hammerspoon: ウィンドウマネージャー
 - karabiner: キーボードカスタマイズ
 - lazygit: Git TUI
 - mise: ランタイムマネージャー
 - nvim: エディタ
-- tmux: 明示的に起動する予備のターミナルマルチプレクサ
 - lazygtd: 実装は [別リポジトリ](https://github.com/Lettuce222/lazygtd)。通常の `./install.sh` は未導入のときだけ lazygtd 側のインストーラーを実行する。[インストールの詳細](docs/configuration.md#lazygtd)。

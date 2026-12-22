@@ -1,4 +1,4 @@
-"""Shared agent launchers and the standalone lazygtd wrapper."""
+"""Shared agent launchers."""
 
 import os
 import shutil
@@ -39,17 +39,3 @@ class LauncherTest(unittest.TestCase):
                         command, env={**env, **override}, capture_output=True, text=True, check=True
                     ).stdout.splitlines()
                     self.assertEqual(out, [str(root / provider), "--add-dir", "/repos/with spaces"])
-
-    def test_lazygtd_is_independent_of_agent_selection(self):
-        with tempfile.TemporaryDirectory() as home:
-            command = Path(home) / "lazygtd"
-            command.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\n')
-            command.chmod(0o755)
-            env = {**os.environ, "HOME": home, "PATH": home + os.pathsep + os.environ["PATH"]}
-            for provider in ("claude", "codex"):
-                result = subprocess.run(
-                    ["fish", "--no-config", "-c",
-                     "source $argv[1]/lazygtd.fish; lazygtd --agent-config 'with spaces'",
-                     str(FISH_FN.parent)], env={**env, "DOTFILES_AGENT": provider},
-                    capture_output=True, text=True, check=True)
-                self.assertEqual(result.stdout.splitlines(), ["--agent-config", "with spaces"])

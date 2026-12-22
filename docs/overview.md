@@ -13,9 +13,7 @@ dotfilesに何があり、どこへ置かれ、何をしているかを、全体
    - [`configs/claude/`](#configsclaude): Claude Codeの指示・設定・スキル・hook
    - [`configs/codex/`](#configscodex): Codexの指示
    - [`configs/fish/`](#configsfish): シェル
-   - [`configs/tmux/`](#configstmux): ターミナルマルチプレクサ
    - [`configs/nvim/`](#configsnvim): エディタ
-   - [`configs/ghostty/`](#configsghostty): ターミナル
    - [`configs/git/`](#configsgit)、[`configs/gh/`](#configsgh)、[`configs/lazygit/`](#configslazygit): Git
    - [`configs/mise/`](#configsmise): ツールのインストール
    - [`configs/textlint/`](#configstextlint): AIが書く日本語のlint
@@ -23,7 +21,6 @@ dotfilesに何があり、どこへ置かれ、何をしているかを、全体
    - [`configs/karabiner/`](#configskarabiner): キーの割り当て
    - [`configs/wezterm/`](#configswezterm): ターミナル（macOS・Windows）
    - [`configs/windows/`](#configswindows): Windowsのキーとウィンドウ
-   - [`configs/orca/`](#configsorca): Orcaの自前plugin
    - [`docs/`](#docs)、[`tests/`](#tests)、[`hooks/`](#hooks)
 5. [変更の追い方](#変更の追い方)
 6. [このページを保つ](#このページを保つ)
@@ -38,19 +35,16 @@ dotfiles/
 │   ├── claude/           Claude Code の指示・設定・スキル・hook
 │   ├── codex/            Codex の指示
 │   ├── fish/             シェル。abbr、関数
-│   ├── tmux/             tmux.conf と、リンクを開く・PR を開くスクリプト
 │   ├── nvim/             AstroNvim v5 の設定
-│   ├── ghostty/          ターミナル
 │   ├── git/ gh/ lazygit/ Git まわり
-│   ├── mise/             CLI ツールの一覧（fzf、rg、gh、tmux、python …）
+│   ├── mise/             CLI ツールの一覧（fzf、rg、gh、python …）
 │   ├── textlint/         agent の hook が使う textlint のルールと依存定義
 │   ├── hammerspoon/      ウィンドウ配置（macOS）
 │   ├── karabiner/        キー配置（macOS）
 │   ├── wezterm/          ターミナル（macOS・Windows）
-│   ├── windows/          Kanata と AutoHotkey（Windows）
-│   └── orca/             Orca の自前 plugin（タスクの進み具合のパネル）
+│   └── windows/          Kanata と AutoHotkey（Windows）
 ├── docs/                 決まりの文書（このページ、agent-assets.md、configuration.md）
-├── tests/                install.sh と tmux のリンクのテスト
+├── tests/                install.sh と リンク配置のテスト
 └── hooks/pre-commit      gitleaks で秘密情報のコミットを止める
 ```
 
@@ -59,10 +53,9 @@ dotfiles/
 | 層 | フォルダ | 役割 |
 | --- | --- | --- |
 | 基本 | `mise`、`fish`、`git`、`gh` | ツールを入れ、シェルとGitの動きを決める |
-| 画面 | `ghostty`、`tmux`、`nvim`、`lazygit`、`hammerspoon`、`karabiner` | ターミナル、エディタ、ウィンドウ、キー |
-| AIエージェント | `agent`、`claude`、`codex`、`textlint`、`orca` | Claude CodeとCodexの指示、Claudeの文面確認、進み具合のパネル |
+| 画面 | `wezterm`、`nvim`、`lazygit`、`hammerspoon`、`karabiner` | ターミナル、エディタ、ウィンドウ、キー |
+| AIエージェント | `agent`、`claude`、`codex`、`textlint` | Claude CodeとCodexの指示、Claudeの文面確認 |
 
-最近の変更の大半はAIエージェントの層に入っている（2026年10月20日以降のコミットで変わったファイルの数は、`configs/agent`と`configs/tmux`がそれぞれ100前後、`docs/agent-assets.md`が47、ほかは1桁から十数）。`configs/tmux`の多くは、のちに消した前の窓口（hub）の分。
 
 ## 置き場所の対応
 
@@ -105,12 +98,10 @@ dotfiles/
 
 フォルダどうしは次のようにつながっている。
 
-1. Ghostty（`configs/ghostty/`）を開くと、fish（`configs/fish/`）が起動する。`conf.d/00-init.fish`がmise・direnv・zoxideを有効にし、miseが`configs/mise/config.local.toml`のツール（fzf、rg、gh、tmux、lazygitなど）をPATHに載せる。
-2. tmux（`configs/tmux/`）はprefixが`Ctrl-Space`。GhosttyかWezTermで押すとKarabiner（`configs/karabiner/`）が英数キーも送り、IMEをオフにする。`prefix g`でlazygit、`prefix e`でnvim、`prefix p`でPRのURLからworktreeを開く。
-3. Claude Codeは`configs/claude/settings.json`で動きが決まる。tmuxのウィンドウ名に状態の印（🟡作業中、🔴確認待ち、🟢終わった）を付けるhook、外に出る文面を止めるhook、textlintのhookがここで配線される。hookの本体は`configs/claude/hooks/`にある。
-4. lazygtd は本体で依頼・実行・許可・見張りを扱う。通常のセットアップでは未導入の場合だけ [本体のインストーラー](https://github.com/Lettuce222/lazygtd/blob/main/install.sh) を呼ぶ。[旧 Hub 版の仕様](https://github.com/Lettuce222/dotfiles/blob/06ff6eed274baab380b08a03368d00ff62ba84c9/tools/lazygtd/SPEC.md) は Git 履歴に残っている。
-5. 画面に出たリンク（OSC 8）をtmuxでクリックすると`configs/tmux/scripts/open-link.sh`が開く。`.md`はpopupのleaf、ほかのテキストはpopupのnvim、フォルダはFinder。leafの中のリンクもクリックで開く（`leaf-view.py`）。
-6. ウィンドウの配置はHammerspoon（`configs/hammerspoon/`）が`Alt`系のキーで行う。
+1. WezTerm（`configs/wezterm/`）を開くと、fish（`configs/fish/`）が起動する。`conf.d/00-init.fish`がmise・direnv・zoxideを有効にし、miseが`configs/mise/config.local.toml`のツール（fzf、rg、gh、lazygitなど）をPATHに載せる。
+2. Claude Codeは`configs/claude/settings.json`で動きが決まる。外に出る文面を止めるhook、textlintのhookがここで配線される。hookの本体は`configs/claude/hooks/`にある。
+3. lazygtd は本体で依頼・実行・許可・見張りを扱う。通常のセットアップでは未導入の場合だけ [本体のインストーラー](https://github.com/Lettuce222/lazygtd/blob/main/install.sh) を呼ぶ。[旧 Hub 版の仕様](https://github.com/Lettuce222/dotfiles/blob/06ff6eed274baab380b08a03368d00ff62ba84c9/tools/lazygtd/SPEC.md) は Git 履歴に残っている。
+4. ウィンドウの配置はHammerspoon（`configs/hammerspoon/`）が`Alt`系のキーで行う。
 
 ## フォルダごとの詳細
 
@@ -120,7 +111,7 @@ CLI の設定は `configs/claude/` と `configs/codex/`、起動関数は `confi
 
 | ファイル | 役割 |
 | --- | --- |
-| `install.sh` | セットアップの起点。Phase 1（sh）でHomebrew・fish・symlink・設定の生成、Phase 2（fish）でフォント・mise・textlint・アプリ（Slack、Ghostty、Raycastなど）・macOSのキーリピート |
+| `install.sh` | セットアップの起点。Phase 1（sh）でHomebrew・fish・symlink・設定の生成、Phase 2（fish）でフォント・mise・textlint・アプリ（Slack、WezTerm、Raycastなど）・macOSのキーリピート |
 | `AGENTS.md` | このリポジトリの共通ルール。Claude Code と Codex の両方への対応、編集、Git、反映手順 |
 | `CLAUDE.md` | Claude Code に共通ルール（`AGENTS.md`）を読み込ませる |
 | `README.md` | 新しいMacでのセットアップ手順と、含まれる設定の一覧 |
@@ -136,7 +127,7 @@ CLIの選択と両方で使うツールを置く。配線と決まりは[`docs/a
 | テスト | 確かめること |
 | --- | --- |
 | `configs/agent/tests/test_md_to_gdocs.py` | `md_to_gdocs.py` |
-| `configs/agent/tests/test_launchers.py` | CLI の選択と lazygtd の引数の受け渡し |
+| `configs/agent/tests/test_launchers.py` | CLI の選択と cw の引数の受け渡し |
 
 ### `configs/claude/`
 
@@ -162,9 +153,6 @@ Claude Codeのグローバル指示、設定、スキル、hookを置く。
 
 | ファイル | いつ動くか | 何をするか |
 | --- | --- | --- |
-| `configs/claude/hooks/update-tmux-window-title.sh` | 依頼を送ったとき🟡、確認待ち🔴、終わったとき🟢 | tmuxのウィンドウ名の先頭に状態の印を付ける |
-| `configs/claude/hooks/clear-tmux-window-title.sh` | セッションの終了 | 同じウィンドウにほかのClaudeがいなければ印を消す |
-| `configs/claude/hooks/clear-green-tmux-window-title.sh` | tmuxでウィンドウを移ったとき（`tmux.conf`のhook） | 🟢だけを消す |
 | `configs/claude/hooks/textlint-markdown.sh` | `.md`を書いた直後 | textlintにかけ、指摘があれば書き直させる |
 | `configs/claude/hooks/textlint-mcp.sh` | MCPのtoolを呼ぶ前 | 送る本文の日本語をtextlintにかけ、指摘があれば止める |
 | `configs/claude/hooks/external-post-guard.py` | MCPのtoolと、ghの書き込みの前 | リンクになっていないチケットID・PR番号、曜日のない日付を止める。通れば、承認の記録があれば通し、無ければ送り先と本文を見せて確認を出す |
@@ -216,10 +204,8 @@ Claude の既存の承認記録は引き続きローカルで管理する。
 | 関数 | 何をするか |
 | --- | --- |
 | `configs/fish/functions/agent.fish` | 選択中のCLIを起動する。`agent --which`で選択を表示 |
-| `configs/fish/functions/lazygtd.fish` | リンク表示に使う `LAZYGTD_LEAF_VIEW` を渡す。エージェントの設定は本体に任せる |
 | `configs/fish/functions/cd.fish`、`configs/fish/functions/code.fish` | 引数なしなら`ghq list`をfzfで選んで移る、VS Codeで開く |
 | `configs/fish/functions/cw.fish` | ghqのリポジトリを`--add-dir`で足して Claude または Codex を起動 |
-| `configs/fish/functions/td.fish` | 今のフォルダ名でtmux sessionを作って移る |
 | `configs/fish/functions/review-pr.fish` | 自分宛てのレビュー依頼をfzfで選んでcheckout |
 | `configs/fish/functions/create-pr.fish`、`configs/fish/functions/plan-issue.fish` | gooseのrecipe（`~/.goose/recipes/`、dotfilesの外）でPRや計画を作る。古い仕組み |
 | `configs/fish/functions/md-gdocs.fish` | `md_to_gdocs.py`を呼ぶ |
@@ -227,21 +213,7 @@ Claude の既存の承認記録は引き続きローカルで管理する。
 | `configs/fish/functions/ls.fish` | `eza`で表示 |
 | `configs/fish/functions/killport.fish` | ポートを使うプロセスを止める |
 | `configs/fish/functions/fish_prompt.fish`、`configs/fish/functions/fish_user_key_bindings.fish` | プロンプト（パスとgitの状態）、fzfのキーと`Ctrl-G`でコマンドをエディタで直す |
-| `configs/fish/functions/b.fish`、`configs/fish/functions/g.fish`、`configs/fish/functions/mux.fish` | bundle、git、tmuxinatorの別名 |
-
-### `configs/tmux/`
-
-`~/.config/tmux`へsymlink。READMEでは「明示的に起動する予備」の扱い。
-
-| ファイル | 役割 |
-| --- | --- |
-| `configs/tmux/tmux.conf` | prefixは`Ctrl-Space`、`-`と`\|`で分割、`hjkl`で移動、vi風のコピー。TokyoNightに合わせた色。OSC 8のリンクのクリックを`open-link.sh`へ渡す。ウィンドウを移ると🟢を消す |
-| `configs/tmux/scripts/open-link.sh` | クリックしたリンクを開く。`.md`はpopupのleaf（無ければnvim）、テキストはpopupのnvim、フォルダはFinder、それ以外は既定のアプリ |
-| `configs/tmux/scripts/link-opener/open`、`configs/tmux/scripts/link-opener/xdg-open` | leafがリンクを開くときに呼ぶ`open`の代わり。宛先を`leaf-view.py`へ送る |
-| `configs/tmux/scripts/leaf-view.py` | leafを起動し、中のリンクを普通のクリックで開けるようにする。tmuxの外でも動く |
-| `configs/tmux/scripts/tm-pr.fish` | `prefix p`。PRのURLを貼ると、ghqでリポジトリを探し、`<repo>.worktrees/<branch>`にworktreeを作ってwindowを開く |
-
-テストは`tests/test_open_link.py`と`tests/test_leaf_links.py`。
+| `configs/fish/functions/b.fish`、`configs/fish/functions/g.fish` | bundle、gitの別名 |
 
 ### `configs/nvim/`
 
@@ -263,12 +235,6 @@ AstroNvim v5のテンプレートから作った設定。`~/.config/nvim`へsyml
 | `configs/nvim/lua/plugins/none-ls.lua`、`configs/nvim/lua/plugins/treesitter.lua`、`configs/nvim/lua/plugins/user.lua`、`configs/nvim/lua/polish.lua` | テンプレートのまま。先頭の`if true then return`で無効 |
 | `configs/nvim/lazy-lock.json` | pluginの版の固定 |
 | `configs/nvim/README.md`、`configs/nvim/.luarc.json`、`configs/nvim/.neoconf.json`、`configs/nvim/.stylua.toml`、`configs/nvim/selene.toml`、`configs/nvim/neovim.yml` | テンプレートに付いてきた説明とLuaの開発ツールの設定 |
-
-### `configs/ghostty/`
-
-| ファイル | 役割 |
-| --- | --- |
-| `configs/ghostty/config` | フォントはUDEV Gothic NF、テーマはTokyoNight Storm、`Ctrl-\`と`Ctrl--`で分割。OSC 8のリンクはtmuxのクリックで開くので、Ghosttyでは無効にする |
 
 ### `configs/git/`
 
@@ -300,7 +266,7 @@ AstroNvim v5のテンプレートから作った設定。`~/.config/nvim`へsyml
 
 | ファイル | 役割 |
 | --- | --- |
-| `configs/mise/config.local.toml` | dotfilesが入れるCLIツールの一覧（fd、fzf、rg、gh、ghq、tmux、lazygit、delta、eza、zoxide、leaf、node、python、go、各種のlinter）。`minimum_release_age = "7d"`で出たばかりの版は入れない |
+| `configs/mise/config.local.toml` | dotfilesが入れるCLIツールの一覧（fd、fzf、rg、gh、ghq、lazygit、delta、eza、zoxide、leaf、node、python、go、各種のlinter）。`minimum_release_age = "7d"`で出たばかりの版は入れない |
 | `configs/mise/default-python-packages` | pythonを入れたときにpipで入れるライブラリ（PyYAML） |
 
 `config.toml` はマシン固有の設定として Git 管理外。`mise use -g` は `config.toml` に書く。
@@ -334,7 +300,7 @@ macOSのキー配置。`~/.config/karabiner`へsymlink。
 
 | ファイル | 役割 |
 | --- | --- |
-| `configs/karabiner/karabiner.json` | 有効な設定。Caps LockをControlに、OptionとCommandの単体押しで英数・かな、GhosttyとWezTermでCtrl-Space（tmuxのprefix）を押すとIMEをオフ、Emacs風のキー、ChromeのCtrl-Tabを拡張機能へ |
+| `configs/karabiner/karabiner.json` | 有効な設定。Caps LockをControlに、OptionとCommandの単体押しで英数・かな、Emacs風のキー、ChromeのCtrl-Tabを拡張機能へ |
 | `configs/karabiner/assets/complex_modifications/` | Karabinerの画面から読み込むルールの元（Emacs風のキー、日本語環境向け、ChromeのCtrl-Tab、全角スペースを半角に） |
 
 ### `configs/wezterm/`
@@ -343,7 +309,7 @@ macOSとWindowsで使うターミナル。`~/.config/wezterm`へsymlink。
 
 | ファイル | 役割 |
 | --- | --- |
-| `configs/wezterm/wezterm.lua` | 配色、フォント、`Ctrl+\`と`Ctrl+-`での分割。WindowsではWSLのUbuntuでfishを開く。URLは修飾キー付きのクリックで、`http`と`https`だけを開く。macOSでは、キーをGhosttyの既定に合わせ、ウィンドウにフォーカスを当てるクリックを中のプログラムにも渡す |
+| `configs/wezterm/wezterm.lua` | 配色、フォント、`Ctrl+\`と`Ctrl+-`での分割。WindowsではWSLのUbuntuでfishを開く。URLは修飾キー付きのクリックで、`http`と`https`だけを開く。macOSでは、ウィンドウにフォーカスを当てるクリックを中のプログラムにも渡す |
 
 ### `configs/windows/`
 
@@ -354,21 +320,13 @@ Windowsネイティブで使うキーとウィンドウの設定。`install.sh`�
 | `configs/windows/kanata.kbd` | Kanataの設定。Ctrlなどの単体押しでIMEのオン・オフ、F13をCmd（左Ctrl）に、F14でEmacs風のキー |
 | `configs/windows/mac-window-keys.ahk` | AutoHotkey v2。Hammerspoonと同じ`Alt+U/I/O`と`Alt+H/J/K/L`で、ウィンドウの配置とフォーカスを動かす |
 
-### `configs/orca/`
-
-Orca（エージェントを並べて動かすアプリ）の自前plugin。`~/.config/orca`へsymlinkするが、Orcaはこのフォルダを読まない。Milestone (local)は`orca plugin dev load ~/.config/orca/plugins/milestone`で開発フォルダーとして読み込む。カタログを使わないので自動更新は無い。前にあったHub (local)（hub v2のデスクと窓口への知らせ）は、仕事の項目をlazygtdに移したので消した（2026年11月30日）。
-
-| ファイル | 役割 |
-| --- | --- |
-| `configs/orca/plugins/milestone/` | Milestone (local)。Orcaのターミナルで起動したClaude Codeにゴール付きのタスクを書かせ、フォーカス中のワークスペースのゴールとマイルストーンを右サイドバーに出す。見るだけで、セッションへの送信も許可の返答もしない。[andoshin11/orca-milestone](https://github.com/andoshin11/orca-milestone)（MIT）から表示の部分だけを持ってきた。出典と除いた部分は`NOTICE.md`、テストは`node --test test/` |
-
 ### `docs/`
 
 | ファイル | 役割 |
 | --- | --- |
 | `docs/overview.md` | このページ |
 | `docs/agent-assets.md` | `configs/agent/`、`configs/claude/`、`configs/codex/`の決まりの全文。hookの細かい判定、承認の記録 |
-| `docs/configuration.md` | per-machine設定、`settings.json`の合成、gitのglobalのignore、mise、`--links-only`、tmuxのリンク、新しいアプリの足し方 |
+| `docs/configuration.md` | per-machine設定、`settings.json`の合成、gitのglobalのignore、mise、`--links-only`、lazygtdの導入、新しいアプリの足し方 |
 
 ### `tests/`
 
@@ -377,8 +335,6 @@ Orca（エージェントを並べて動かすアプリ）の自前plugin。`~/.
 | ファイル | 確かめるもの |
 | --- | --- |
 | `tests/test_install_links_only.py` | 通常のセットアップ、`install.sh --links-only` と `--dry-run`。一時ディレクトリを`HOME`にし、brewなどは偽物に差し替える |
-| `tests/test_open_link.py` | `open-link.sh`がリンクの種類ごとに正しいもので開くこと |
-| `tests/test_leaf_links.py` | leafの中のリンクが、クリックで種類ごとに正しいもので開くこと |
 | `tests/test_overview.py` | 追跡しているファイルがすべてこのページに載っていること、このページに載っているパスが実在すること |
 
 ### `hooks/`
@@ -397,7 +353,7 @@ git log --since='1 week ago' --stat --pretty='%n%ad %s' --date=short
 
 # フォルダごとに絞る
 git log --oneline -- configs/agent/ configs/claude/ configs/codex/
-git log --oneline -- configs/tmux/ configs/fish/
+git log --oneline -- configs/wezterm/ configs/fish/
 
 # 前回見たところから今までの差分（見た位置はtagで残しておく）
 git diff --stat reviewed..origin/main

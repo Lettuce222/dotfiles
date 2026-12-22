@@ -26,7 +26,7 @@ layouts:
       mods: alt
       key: "1"
     windows:
-      - app: Ghostty  # または Terminal, Alacritty など
+      - app: WezTerm  # または Terminal, Alacritty など
         position: {x: 0, y: 0, w: 1.0, h: 1.0}
 
   # Alt + 2: ブラウザ全画面
@@ -57,7 +57,7 @@ layouts:
     windows:
       - app: Google Chrome
         position: {x: 0, y: 0, w: 0.5, h: 1.0}
-      - app: Ghostty
+      - app: WezTerm
         position: {x: 0.5, y: 0, w: 0.5, h: 1.0}
 
   # Alt + Shift + 2: ブラウザ2ウィンドウ横並び (押すたびに組み合わせが循環)
@@ -83,7 +83,7 @@ layouts:
         position: {x: 0, y: 0, w: 0.33, h: 1.0}
       - app: Google Chrome
         position: {x: 0.33, y: 0, w: 0.34, h: 1.0}
-      - app: Ghostty
+      - app: WezTerm
         position: {x: 0.67, y: 0, w: 0.33, h: 1.0}
 
   # === サイクル切り替えレイアウト ===
@@ -105,5 +105,5 @@ layouts:
   #           position: {x: 0, y: 0, w: 1.0, h: 1.0}
   #     - description: "ターミナル全画面"
   #       windows:
-  #         - app: Ghostty
+  #         - app: WezTerm
   #           position: {x: 0, y: 0, w: 1.0, h: 1.0}

@@ -176,6 +176,15 @@ create_symlinks() {
 
     ensure_dir "$HOME/.config"
 
+    # Only retire dangling directory links installed from this checkout.
+    for retired in orca ghostty tmux; do
+        old_link="$HOME/.config/$retired"
+        [ -L "$old_link" ] && [ ! -e "$old_link" ] || continue
+        [ "$(readlink "$old_link")" = "$script_dir/configs/$retired" ] || continue
+        record_change "remove $old_link"
+        run_change rm -f "$old_link"
+    done
+
     for dir in "$script_dir/configs"/*; do
         if [ -d "$dir" ]; then
             dirname=$(basename "$dir")
@@ -517,7 +526,11 @@ migrate_agent_links() {
                 "$agent_dir/$relative"|"$claude_dir/$relative") ;;
                 *) continue ;;
             esac
-            if [ "$kind" = skills ] && [ ! -e "$claude_dir/$relative" ]; then
+            if [ ! -e "$claude_dir/$relative" ]; then
+                case "$relative" in
+                    skills/*|hooks/*-tmux-window-title.sh) ;;
+                    *) continue ;;
+                esac
                 record_change "remove $old_link"
                 run_change rm -f "$old_link"
             elif [ "$agent_provider" != claude ] && [ "$target" = "$agent_dir/$relative" ] && [ -e "$claude_dir/$relative" ]; then
@@ -565,7 +578,7 @@ link_claude_assets() {
     home_dir="$HOME/.claude"
     ensure_dir "$home_dir" || return 1
     link_claude_skills "$home_dir/skills"
-    # Hooks: shell scripts (tmux window title, etc.).
+    # Link individual Claude hooks.
     # NOTE: this only places the scripts. Wiring them up is done in
     # configs/claude/settings.json.
     if [ -d "$claude_dir/hooks" ]; then
@@ -877,13 +890,6 @@ fish -c '
             echo "1password-cli is already installed."
         end
 
-        if not type -q tmuxinator
-            echo "Installing tmuxinator..."
-            brew install tmuxinator
-        else
-            echo "tmuxinator is already installed."
-        end
-
         if not type -q gh
             echo "Installing gh..."
             brew install gh
@@ -899,7 +905,7 @@ fish -c '
         end
 
         # Cask apps
-        set -l cask_apps "slack:Slack" "ghostty:Ghostty" "wezterm:WezTerm" "raycast:Raycast" "figma:Figma" "karabiner-elements:Karabiner-Elements" "meetingbar:MeetingBar" "obsidian:Obsidian" "1password:1Password" "hammerspoon:Hammerspoon"
+        set -l cask_apps "slack:Slack" "wezterm:WezTerm" "raycast:Raycast" "figma:Figma" "karabiner-elements:Karabiner-Elements" "meetingbar:MeetingBar" "obsidian:Obsidian" "1password:1Password" "hammerspoon:Hammerspoon"
 
         for entry in $cask_apps
             set -l parts (string split ":" $entry)

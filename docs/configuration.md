@@ -52,7 +52,7 @@ Claude Codeがuser scopeで読む設定ファイルは`~/.claude/settings.json`�
 ### local設定に置くもの
 
 - Git: ローカルの絶対パスや鍵のファイル名など、マシン固有のgit設定（`user.signingkey`、`gpg.ssh.allowedSignersFile`など）は、追跡しない`~/.gitconfig`に書く。`~/.config/git`はディレクトリごと`configs/git`へのsymlinkなので、`git config --file ~/.config/git/config`で書くとリポジトリに入る。`git config --global`は、`~/.gitconfig`があればそこへ書く。共有してよい設定だけを`configs/git/config`に置く。
-- 試している段階のツール（Orcaなど）: 追跡しているファイルに書かず、`configs/fish/conf.d/*.local.fish`などgitignore済みのlocal設定に置く。正式に採用すると決めてから、追跡するファイルへ移す。
+- 試している段階のツール: 追跡しているファイルに書かず、`configs/fish/conf.d/*.local.fish`などgitignore済みのlocal設定に置く。正式に採用すると決めてから、追跡するファイルへ移す。
 
 ## Gitのglobalのignore
 
@@ -72,13 +72,13 @@ gitが読むglobalのignoreは1つだけなので、`configs/git/ignore`はgitig
 `[settings]` をキーごとに読み込み、両方にあるキーは `config.local.toml` を優先する。
 
 - 設定を変えるときは`configs/mise/config.local.toml`を直接編集する。`mise use -g`は`config.toml`へ書くので、そのツールはdotfilesに入らない。
-- tmux は `aqua:tmux/tmux-builds` のビルド済み配布を使う。既存の asdf プラグインに依存せず、Mac と Ubuntu ともにローカルでの C ビルドを省ける。
 
 ## リンクと設定だけを反映する
 
 `./install.sh --links-only`は、symlinkの配置と`configs/git/ignore`の生成を行う。Claudeを選んだときは`~/.claude/settings.json`も生成する。ネットワークアクセスやパスワードを必要としない。`./install.sh --dry-run`は同じ判定をして、予定だけを出す。
 
 - `--dry-run` は選択を尋ねず、未設定のときは既定の選択で計画を表示する。
+- この checkout が配置した旧端末設定とウィンドウタイトル用 hook のリンクは、原本がなくなった場合に外す。
 - 何度実行しても同じ結果になる。リンク先がすでに正しいものは触らない。
 - 通常は別の場所を指すsymlinkを張り替え、symlinkでない既存のファイルやディレクトリは`skip:`で知らせる。旧CLI選択ファイルは上記の手順で移行する。
 - `~/.claude/settings.json`は、合成の結果と違い、かつ前回の生成（`settings.json.generated`）から変わっていないときだけ書き換え、変わるJSONのpathを`+`（追加）、`-`（削除）、`~`（値の変更）で1行ずつ出す。`claude plugin enable`などで変わっていたら上書きせず、`skip:`の行と差分を出す。退避して作り直すには引数なしの`./install.sh`を使う。
@@ -88,25 +88,9 @@ gitが読むglobalのignoreは1つだけなので、`configs/git/ignore`はgitig
 
 テスト: `python3 -m unittest tests/test_install_links_only.py`
 
-## tmuxのリンクのクリック
-
-tmuxの中でOSC 8のリンクをクリックすると、`configs/tmux/scripts/open-link.sh`が開く。`file://`のMarkdown（`.md`）はpopupの[leaf](https://leaf.rivolink.mg/)で、ほかのテキストのファイルはpopupのnvimで、フォルダはFinder（Linuxでは`xdg-open`）で、画像などテキストでないファイルとそれ以外のURLは既定のアプリで開く。フォルダをFinderで開くのは、画像をGitHubなどへドラッグして使うため。leafはmise（`github:rivolink/leaf`）で入れる。入っていないマシンでは`.md`もnvimで開く。leafは行を指定して開けないので、`#L<行>`は無視する。
-
-leafの中のリンクもクリックで開く。leaf（1.29時点）はリンクをCtrl+クリックで`open`（Linuxでは`xdg-open`）に渡すだけで、動きを変える設定がない。そこで`configs/tmux/scripts/leaf-view.py`がleafをptyの中で動かし、普通のクリックをCtrl+クリックに変える。PATHの先頭に置いた`configs/tmux/scripts/link-opener/open`が、leafの渡す宛先を`leaf-view.py`に送る。tmuxの外でも動く。
-
-- http(s)はブラウザで開く。
-- `.md`は同じ画面のleafで、ほかのテキストは同じ画面のnvimで開く。閉じると元の文書に戻る。
-- フォルダはFinderで開く。`.app`のように拡張子のあるフォルダは、起動せずにFinderで見せる。
-- テキストでないファイルは既定のアプリで開く。実行できるものは開かない。
-- 開けないリンクではベルを鳴らす。`#見出し`のリンクでは何もしない。
-
-python3が無いマシンではleafだけで開く。
-
-テスト: `python3 -m unittest tests/test_open_link.py tests/test_leaf_links.py`
-
 ## lazygtd
 
-通常の起動では fish は lazygtd に引数をそのまま渡す。エージェントは本体の
+fish からは lazygtd 本体を直接起動する。エージェントは本体の
 仕事用 DB と同じディレクトリの `agent.json`、または `--agent-config PATH` で選ぶ。
 `--no-agent` は仕事用の設定を読み飛ばす。直接実行に dotfiles は不要。
 実装用 worktree と見張りも本体側で設定する。fish からエージェントを起動する処理はない。

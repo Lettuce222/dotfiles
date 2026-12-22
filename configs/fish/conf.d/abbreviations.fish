@@ -1,7 +1,6 @@
 # General abbreviations
 abbr b bundle
 abbr g git
-abbr m tmuxinator
 abbr c code
 abbr y yarn
 abbr lg lazygit

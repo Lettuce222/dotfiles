@@ -25,7 +25,7 @@ Claude Code から hook の移動を含む更新を取り込むときは、dotfi
 ## lazygtd
 
 実装用 worktree、エージェント起動、追加指示、実行の許可、見張りは lazygtd 本体の機能。
-fish はリンク表示用の設定だけを渡す。Claude の既存 hook は独立して維持する。
+fish から直接 lazygtd を起動する。Claude の既存 hook は独立して維持する。
 Claude の実行許可は起動ごとの hook で扱う。任意の承認記録を使う場合は、宛先を明示した Claude の worker に限定する。Codex はこれらの hook を使用しない。
 
 ## Skill
@@ -119,7 +119,7 @@ hook scriptの配置（`configs/claude/hooks/`）と発火設定（`configs/clau
 - `lazygtd-approval.py`は、次のすべてを確かめてから、問いの中身から記録を1件書く（`question`に問いのID、`source: "lazygtd"`）
   - tokenのファイル（`LAZYGTD_APPROVAL_TOKEN_FILE`）の中身が、JSONの`token`と同じ
   - 親が`~/.local/bin/lazygtd`の実体で、その親がシェル（fish・zsh・bash・sh）。`script`やpythonなどのptyの中で動かしたlazygtdは断る
-  - 祖先にClaude Code（`claude`、`…/claude/versions/…`、npmの`claude-code`）が無く、`/usr/bin/login`（OrcaとGhosttyの端末。WezTermは`wezterm.lua`の`default_prog`で通す）か、いつものtmuxのサーバー（`-L`・`-S`なし）がある
+  - 祖先にClaude Code（`claude`、`…/claude/versions/…`、npmの`claude-code`）が無く、`/usr/bin/login`（WezTermは`wezterm.lua`の`default_prog`で通す）か、いつものtmuxのサーバー（`-L`・`-S`なし）がある
   - 下書きがあれば、今の中身のsha256が問いのものと同じ。Bashのコマンドが読む本文のファイル（`--body-file`など）は、問いの下書きだけ。MCPの本文は下書きの中身
   - `action.worker` は英数字で始まる英数字・ピリオド・アンダースコア・ハイフンの 64 文字以内。起動前の名前も使える。宛先を省略した記録や別名の記録は使えない。
 - lazygtdのCLIからは承認できない（`questions ID 1`は承認・送信の確認の問いには断られる）。答えを書けても、記録はTUIのhookでしか書かれない

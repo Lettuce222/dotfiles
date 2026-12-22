@@ -41,44 +41,14 @@
                         ]
                     },
                     {
-                        "description": "Ghostty と WezTerm で Ctrl-Space（tmux の prefix）を押したときに、英数キーも送信して IME をオフにする。",
-                        "manipulators": [
-                            {
-                                "conditions": [
-                                    {
-                                        "bundle_identifiers": ["^com\\.mitchellh\\.ghostty$", "^com\\.github\\.wez\\.wezterm$"],
-                                        "type": "frontmost_application_if"
-                                    }
-                                ],
-                                "from": {
-                                    "key_code": "spacebar",
-                                    "modifiers": {
-                                        "mandatory": ["control"],
-                                        "optional": ["caps_lock"]
-                                    }
-                                },
-                                "to": [
-                                    { "key_code": "japanese_eisuu" },
-                                    {
-                                        "key_code": "spacebar",
-                                        "modifiers": ["left_control"]
-                                    }
-                                ],
-                                "type": "basic"
-                            }
-                        ]
-                    },
-                    {
-                        "description": "Ctrl-J を Shift-Enter（改行）にする。ターミナルと Orca では、Ctrl-J がそのまま改行として届くので変えない。",
+                        "description": "Ctrl-J を Shift-Enter（改行）にする。ターミナルでは、Ctrl-J がそのまま改行として届くので変えない。",
                         "manipulators": [
                             {
                                 "conditions": [
                                     {
                                         "bundle_identifiers": [
-                                            "^com\\.mitchellh\\.ghostty$",
                                             "^com\\.github\\.wez\\.wezterm$",
-                                            "^com\\.apple\\.Terminal$",
-                                            "^com\\.stablyai\\.orca$"
+                                            "^com\\.apple\\.Terminal$"
                                         ],
                                         "type": "frontmost_application_unless"
                                     }
