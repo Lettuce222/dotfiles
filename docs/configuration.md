@@ -111,34 +111,14 @@ python3が無いマシンではleafだけで開く。
 `--no-agent` は仕事用の設定を読み飛ばす。直接実行に dotfiles は不要。
 実装用 worktree と見張りも本体側で設定する。fish からエージェントを起動する処理はない。
 
-- macOS（Apple Silicon / Intel）、Linux / WSL（x86_64 / aarch64、glibc環境）では、通常の
-  `./install.sh` は `~/.local/bin/lazygtd` が未導入のときだけ [lazygtdのGitHub Releases](https://github.com/Lettuce222/lazygtd/releases)
-  から公開済みの最新版を取得する。プレビュー版も対象。タグがない main のビルドは対象外。
-  Go・Rust・SQLiteの別途インストールは不要。
-- リリースは認証なしの `releases.atom` から探し、GitHub API は使わない（認証なしの API は
-  IP ごとに 1 時間 60 回までで、超えると 403 になるため）。atom には公開済みのリリースだけが出て、
-  プレビュー版の印はないので、タグ `vX.Y.Z` と `vX.Y.Z-preview.N` の版を比べていちばん新しいものを選ぶ
-  （`preview.10` は `preview.9` より新しく、正式版は同じ版のプレビュー版より新しい）。
-  atom に出るのは最近のリリースだけなので、古い日付のまま版が高いリリースは選ばれない。
-- HTTPSのリリースから該当アーカイブと `SHA256SUMS` を取得し、アーカイブの
-  SHA-256とバイナリのバージョンを確かめてから `~/.local/bin/lazygtd` に置く。
-  信頼元はこの公開リポジトリと github.com の HTTPS。
-  `curl`、`python3`、`tar`、`sha256sum` または `shasum` が必要。
-- atom を読めない、配布ファイルがない、もしくは検証失敗の場合、既存の
-  lazygtdを上書きしない。ほかのセットアップは続く。
-- 既存のバイナリも含めて配布版を明示的に導入するには `sh tools/install-lazygtd.sh`。
-  `--links-only` と `--dry-run` ではlazygtdのダウンロードを行わない。
-- 動作確認は `~/.local/bin/lazygtd --demo`。
-- Windowsネイティブ（x64 / ARM64）は PowerShell で
-  `& .\tools\install-lazygtd.ps1`。同じく `releases.atom` からリリースを選び、チェックサムを
-  検証して、`$env:LOCALAPPDATA\Programs\lazygtd\lazygtd.exe` に置く。
-  `curl.exe` が必要。PATHや実行ポリシーは変えない。動作確認は
-  `& "$env:LOCALAPPDATA\Programs\lazygtd\lazygtd.exe" --demo`。
-  スクリプトの実行が許可されていないWindowsでは、実行ポリシーは変更せず
-  Releasesから対象のZIPと `SHA256SUMS` を取得する。`Get-FileHash -Algorithm SHA256`
-  でZIPのSHA-256を一覧の同名エントリと比べ、解凍先で
-  `.\lazygtd.exe --demo` を実行する。
-  WSLで使う場合はPowerShellではなく、上のLinux用 `./install.sh` を実行する。
+通常の `./install.sh` は、lazygtd が未導入のときだけ
+[lazygtd のインストーラー](https://github.com/Lettuce222/lazygtd/blob/main/install.sh)
+を一時ファイルに取得し、ダウンロードに成功したら実行する。
+取得するスクリプトはコミットを固定し、導入するバイナリは最新の通常リリースを使う。
+失敗しても他のセットアップは続ける。`--links-only` と `--dry-run` では取得しない。
+
+更新は `lazygtd update`、動作確認は `lazygtd --demo` で行う。
+Windows 版を含む導入手順は [本体の README](https://github.com/Lettuce222/lazygtd#run-a-prebuilt-release) を参照。
 
 ## 新しいアプリ設定
 

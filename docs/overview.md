@@ -24,7 +24,6 @@ dotfilesに何があり、どこへ置かれ、何をしているかを、全体
    - [`configs/wezterm/`](#configswezterm): ターミナル（macOS・Windows）
    - [`configs/windows/`](#configswindows): Windowsのキーとウィンドウ
    - [`configs/orca/`](#configsorca): Orcaの自前plugin
-   - [`tools/`](#tools): lazygtdの旧仕様
    - [`docs/`](#docs)、[`tests/`](#tests)、[`hooks/`](#hooks)
 5. [変更の追い方](#変更の追い方)
 6. [このページを保つ](#このページを保つ)
@@ -50,7 +49,6 @@ dotfiles/
 │   ├── wezterm/          ターミナル（macOS・Windows）
 │   ├── windows/          Kanata と AutoHotkey（Windows）
 │   └── orca/             Orca の自前 plugin（タスクの進み具合のパネル）
-├── tools/lazygtd/        lazygtd の旧仕様書（実装なし）
 ├── docs/                 決まりの文書（このページ、agent-assets.md、configuration.md）
 ├── tests/                install.sh と tmux のリンクのテスト
 └── hooks/pre-commit      gitleaks で秘密情報のコミットを止める
@@ -110,7 +108,7 @@ dotfiles/
 1. Ghostty（`configs/ghostty/`）を開くと、fish（`configs/fish/`）が起動する。`conf.d/00-init.fish`がmise・direnv・zoxideを有効にし、miseが`configs/mise/config.local.toml`のツール（fzf、rg、gh、tmux、lazygitなど）をPATHに載せる。
 2. tmux（`configs/tmux/`）はprefixが`Ctrl-Space`。GhosttyかWezTermで押すとKarabiner（`configs/karabiner/`）が英数キーも送り、IMEをオフにする。`prefix g`でlazygit、`prefix e`でnvim、`prefix p`でPRのURLからworktreeを開く。
 3. Claude Codeは`configs/claude/settings.json`で動きが決まる。tmuxのウィンドウ名に状態の印（🟡作業中、🔴確認待ち、🟢終わった）を付けるhook、外に出る文面を止めるhook、textlintのhookがここで配線される。hookの本体は`configs/claude/hooks/`にある。
-4. lazygtd は本体で依頼・実行・許可・見張りを扱う。dotfiles のスキルや常駐セッションは不要。
+4. lazygtd は本体で依頼・実行・許可・見張りを扱う。通常のセットアップでは未導入の場合だけ [本体のインストーラー](https://github.com/Lettuce222/lazygtd/blob/main/install.sh) を呼ぶ。[旧 Hub 版の仕様](https://github.com/Lettuce222/dotfiles/blob/06ff6eed274baab380b08a03368d00ff62ba84c9/tools/lazygtd/SPEC.md) は Git 履歴に残っている。
 5. 画面に出たリンク（OSC 8）をtmuxでクリックすると`configs/tmux/scripts/open-link.sh`が開く。`.md`はpopupのleaf、ほかのテキストはpopupのnvim、フォルダはFinder。leafの中のリンクもクリックで開く（`leaf-view.py`）。
 6. ウィンドウの配置はHammerspoon（`configs/hammerspoon/`）が`Alt`系のキーで行う。
 
@@ -364,12 +362,6 @@ Orca（エージェントを並べて動かすアプリ）の自前plugin。`~/.
 | --- | --- |
 | `configs/orca/plugins/milestone/` | Milestone (local)。Orcaのターミナルで起動したClaude Codeにゴール付きのタスクを書かせ、フォーカス中のワークスペースのゴールとマイルストーンを右サイドバーに出す。見るだけで、セッションへの送信も許可の返答もしない。[andoshin11/orca-milestone](https://github.com/andoshin11/orca-milestone)（MIT）から表示の部分だけを持ってきた。出典と除いた部分は`NOTICE.md`、テストは`node --test test/` |
 
-### `tools/`
-
-[lazygtd の旧 Hub 版仕様](../tools/lazygtd/SPEC.md) を参照資料として置く。実装は別リポジトリ。`tools/install-lazygtd.sh` は通常セットアップで `~/.local/bin/lazygtd` が未導入のときだけ公式の配布バイナリを取得する。リリースは GitHub API でなく `releases.atom` から探し、タグの版がいちばん高いものを選ぶ。
-Windowsネイティブは `tools/install-lazygtd.ps1` を個別に実行する。シェル版と同じく `releases.atom` から公開済みの最新版（プレビュー版も対象）を選び、
-ZIPのSHA-256をチェックサム一覧と比べる。
-
 ### `docs/`
 
 | ファイル | 役割 |
@@ -384,9 +376,7 @@ ZIPのSHA-256をチェックサム一覧と比べる。
 
 | ファイル | 確かめるもの |
 | --- | --- |
-| `tests/test_install_links_only.py` | `install.sh --links-only`と`--dry-run`。一時ディレクトリを`HOME`にし、brewなどは偽物に差し替える |
-| `tests/test_lazygtd_install.py` | 配布バイナリの取得、検証、atom からのリリースの選び方、失敗時に既存のインストールが残ること（Unix） |
-| `tests/test_lazygtd_install_windows.ps1` | Windows PowerShell 5.1で同じインストールの検証（通信なし） |
+| `tests/test_install_links_only.py` | 通常のセットアップ、`install.sh --links-only` と `--dry-run`。一時ディレクトリを`HOME`にし、brewなどは偽物に差し替える |
 | `tests/test_open_link.py` | `open-link.sh`がリンクの種類ごとに正しいもので開くこと |
 | `tests/test_leaf_links.py` | leafの中のリンクが、クリックで種類ごとに正しいもので開くこと |
 | `tests/test_overview.py` | 追跡しているファイルがすべてこのページに載っていること、このページに載っているパスが実在すること |

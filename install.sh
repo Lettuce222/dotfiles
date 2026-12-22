@@ -751,8 +751,6 @@ create_hammerspoon_symlinks
 
 echo ""
 echo "=== Phase 2: Running remaining setup in fish ==="
-DOTFILES_DIR=$(cd "$(dirname "$0")" && pwd)
-export DOTFILES_DIR
 
 fish -c '
     function install_udev_gothic_nf
@@ -789,6 +787,21 @@ fish -c '
         # textlint upstream, and `npm audit` in that directory still shows them.
         # Resolve Node at home so mise does not load the copied package.json as config.
         mise exec -C "$HOME" -- env -C "$data" npm ci --no-audit --no-fund
+    end
+
+    function install_lazygtd
+        # Leave existing installations alone, including local main builds.
+        if test -x "$HOME/.local/bin/lazygtd"; or command -q lazygtd
+            return 0
+        end
+        # Pin the installer. It selects the latest normal release.
+        set -l url "https://raw.githubusercontent.com/Lettuce222/lazygtd/8a3f2ae5248c62fd109a30e17799e47da943cf8d/install.sh"
+        set -l installer (mktemp); or return 1
+        curl -q -fsSL --proto "=https" --connect-timeout 8 --max-time 30 --output "$installer" "$url"
+        and sh "$installer"
+        set -l result $status
+        rm -f "$installer"
+        return $result
     end
 
     function install_agent_cli
@@ -908,10 +921,7 @@ fish -c '
         install_udev_gothic_nf
     end
     install_mise
-    # A separately installed build may already use a newer database format.
-    if not test -x "$HOME/.local/bin/lazygtd"
-        sh "$DOTFILES_DIR/tools/install-lazygtd.sh"; or echo "lazygtd installation skipped; other setup continues." >&2
-    end
+    install_lazygtd; or echo "lazygtd installation skipped; other setup continues." >&2
     install_agent_cli; or exit 1
     install_textlint; or exit 1
     if test "$platform" = Darwin

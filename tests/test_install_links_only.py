@@ -281,23 +281,25 @@ class InstallLinksOnlyTest(InstallTestCase):
         curl.write_text(
             '#!/bin/sh\n'
             f'printf "%s\\n" "$*" >> {shlex.quote(str(self.log))}\n'
-            '[ "$2" = https://chatgpt.com/codex/install.sh ] || exit 1\n'
-            'printf "%s\\n" \'mkdir -p "$HOME/.local/bin"\' \'ln -s /usr/bin/true "$HOME/.local/bin/codex"\'\n'
+            'if [ "$2" = https://chatgpt.com/codex/install.sh ]; then\n'
+            '  printf "%s\\n" \'mkdir -p "$HOME/.local/bin"\' \'ln -s /usr/bin/true "$HOME/.local/bin/codex"\'\n'
+            '  exit 0\n'
+            'fi\n'
+            'while [ "$#" -gt 1 ]; do\n'
+            '  if [ "$1" = --output ]; then output=$2; shift; fi\n'
+            '  shift\n'
+            'done\n'
+            'case "$1" in https://raw.githubusercontent.com/Lettuce222/lazygtd/*/install.sh) ;; *) exit 1;; esac\n'
+            'echo \'mkdir -p "$HOME/.local/bin"; ln -s /usr/bin/true "$HOME/.local/bin/lazygtd"\' > "$output"\n'
         )
-
-        tools = self.repo / "tools"
-        tools.mkdir()
-        (tools / "install-lazygtd.sh").write_text(
-            'mkdir -p "$HOME/.local/bin"\n'
-            'touch "$HOME/.local/bin/lazygtd"\n'
-            'chmod +x "$HOME/.local/bin/lazygtd"\n'
-            f'echo install-lazygtd >> {shlex.quote(str(self.log))}\n'
-        )
+        url = "https://raw.githubusercontent.com/Lettuce222/lazygtd/"
         self.run_install(platform="Linux", agent="codex")
-        self.assertEqual(self.installer_calls().count("install-lazygtd"), 1)
+        self.assertEqual(self.installer_calls().count(url), 1)
+        self.assertTrue(os.access(self.home / ".local/bin/lazygtd", os.X_OK))
+        self.assertRegex(self.installer_calls(), r"lazygtd/[0-9a-f]{40}/install\.sh")
         # A second full setup must leave an independently managed binary alone.
         self.run_install(platform="Linux", agent="codex")
-        self.assertEqual(self.installer_calls().count("install-lazygtd"), 1)
+        self.assertEqual(self.installer_calls().count(url), 1)
 
         self.assertTrue((self.home / ".local/bin/codex").is_file())
         self.assertFalse((self.home / ".claude").exists())
@@ -305,6 +307,30 @@ class InstallLinksOnlyTest(InstallTestCase):
         self.assertIn("https://chatgpt.com/codex/install.sh", calls)
         self.assertNotIn("brew ", calls)
         self.assertNotIn("defaults ", calls)
+
+    @unittest.skipUnless(shutil.which("fish"), "fish が要る")
+    def test_partial_lazygtd_download_is_never_executed(self):
+        fish = shlex.quote(shutil.which("fish"))
+        (self.bin / "fish").write_text(f'#!/bin/sh\nexec {fish} --no-config "$@"\n')
+        self.make_textlint_config()
+        (self.bin / "claude").symlink_to("/usr/bin/true")
+        (self.bin / "curl").write_text(
+            '#!/bin/sh\n'
+            'while [ "$#" -gt 1 ]; do\n'
+            '  if [ "$1" = --output ]; then\n'
+            '    echo \'touch "$HOME/partial"\' > "$2"\n'
+            '    echo "$2" > "$HOME/download-path"\n'
+            '    exit 18\n'
+            '  fi\n'
+            '  shift\n'
+            'done\n'
+            'exit 1\n'
+        )
+        result = self.run_install(platform="Linux", agent="claude")
+        self.assertIn("lazygtd installation skipped", result.stderr)
+        self.assertFalse((self.home / "partial").exists())
+        self.assertFalse(Path((self.home / "download-path").read_text().strip()).exists())
+        self.assertIn("npm ci", self.installer_calls())
 
     @unittest.skipUnless(shutil.which("fish"), "fish が要る")
     def test_textlint_installs_outside_the_checkout_for_both_agents(self):
@@ -430,6 +456,7 @@ class InstallLinksOnlyTest(InstallTestCase):
             self.skipTest("fish が要る")
         (self.bin / "fish").write_text(f'#!/bin/sh\nexec {shlex.quote(fish)} --no-config "$@"\n')
         self.make_textlint_config()
+        (self.bin / "lazygtd").symlink_to("/usr/bin/true")
         r = self.run_install(platform="Linux", tty_input="3\naider;false\naider-chat\n")
         self.assertIn("use a single command name", r.stderr)
         self.assertIn("aider-chat is not installed automatically", r.stdout)
